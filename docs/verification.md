@@ -32,7 +32,7 @@ done
 
 | Suite | What it verifies |
 | --- | --- |
-| [`tests/markdown-references.sh`](../tests/markdown-references.sh) | Classification and ranked references, full-diff and bounded analysis paths, directory sampling, response validation and retries, and worker limits and UI progress. Checks that dry-run staging preserves the original index, refs, and object database and removes temporary files after success or a scanner failure. Uses mocked Ollama. |
+| [`tests/markdown-references.sh`](../tests/markdown-references.sh) | Classification and ranked references, full-diff and bounded analysis paths, directory sampling, response validation and retries, Indonesian translation, and worker limits and UI progress. Checks that dry-run staging preserves the original index, refs, and object database and removes temporary files after success or failure. Uses mocked Ollama. |
 | [`tests/secret-scanning.sh`](../tests/secret-scanning.sh) | Commit policy, safe previews, scanner failures, full-diff screening, fixture and expression handling, and bounded scans of very long lines. Uses mocked Ollama and Gitleaks and isolated indexes. |
 | [`tests/gitleaks-integration.sh`](../tests/gitleaks-integration.sh) | Actual staged scans and redaction, report handling, relative invocation paths, repository configuration, precedence, includes, and ignores. Checks that Gitleaks reads temporary blobs when dry-run starts from a subdirectory with a split index and a custom object directory. Requires the installed Gitleaks binary. |
 
@@ -66,3 +66,5 @@ Run from the project root when an active, trusted Ollama endpoint has the select
 ```
 
 Verify the preview displays a message and leaves the original index, refs, and object database intact. In this fresh repository, the index should still be absent, `git for-each-ref` should print no refs, and `git cat-file --batch-all-objects --batch-check` should print no objects. For changes to mixed references, add a changed source file and a Markdown file with at least 12 added words explaining a completed change. Confirm the CLI reports both reference kinds and that the generated subject leads with the implemented behavior. Repeat without informative Markdown to check the fallback. Use `--debug` only with non-sensitive fixtures and handle the output as described in [Debug Output](../.github/SECURITY.md#debug-output).
+
+For translation changes, repeat the smoke test with `--id`. Verify the preview uses Indonesian prose and preserves the Conventional Commit type, required bullet layout, and recognizable technical literals from the validated source.

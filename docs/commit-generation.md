@@ -44,8 +44,9 @@ Per-file analysis requests JSON Schema output with the exact file name and a one
 | `POST /api/chat` with empty `messages` | Check readiness of a loaded model or warm up an unloaded model. Requires `done: true` and a string `model`. | 300 seconds |
 | `POST /api/chat` for per-file analysis | Summarize one selected file. | 25 seconds |
 | `POST /api/chat` for final generation | Generate or correct the commit message. | 120 seconds |
+| `POST /api/chat` for Indonesian translation | Translate the validated subject summary and bullet text when `--id` or `-id` is set. | 120 seconds |
 
-Each request uses a five-second connection timeout. Analysis and generation send non-streaming chat requests with the model, system and user messages, sampling options, and thinking control. Structured requests also send a JSON Schema in `format`. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
+Each request uses a five-second connection timeout. Analysis, generation, and translation send non-streaming chat requests with the model, system and user messages, sampling options, and thinking control. Structured requests also send a JSON Schema in `format`. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
 
 ## Commit Message Format
 
@@ -70,8 +71,14 @@ Use the type that describes the primary change. For example, tests and dependenc
 
 The structured path requests `type`, `summary`, and `bullets` before composing plain commit text. Both structured and plain parsing normalize paired single-backtick inline code, ampersands, and punctuation. Scopes, unmatched backticks, code fences, control characters, unsupported formatting, and invalid or duplicate bodies can trigger rejection. Plain parsing can convert additional scope-free candidate subjects into bullets when multiple files are staged.
 
+## Indonesian Translation
+
+With `--id` or `-id`, generation and quality checks run in English, then the CLI sends the validated subject summary and bullet text to the same Ollama endpoint and model. The translation prompt is in English and asks for Indonesian prose while preserving technical terms, commands, names, titles, and identifiers. The plain-text response supplies one translated line per source item in the same order. The CLI restores the original Conventional Commit type and bullet layout, validates the format and length, and checks recognizable literals such as URLs, paths, and CLI flags in each line. Review the wording for translation accuracy.
+
+Translation can make up to two attempts. If both fail, the invocation exits before commit or push. Prompt and token limits apply as they do for generation. A successful translation becomes the message used for preview, review, and commit.
+
 ## Fallbacks and Retries
 
 The CLI stops after 10 generation attempts or three invalid commit-message responses, whichever is reached first. An unavailable request uses attempt time without counting as an invalid message. When structured output is enabled, a valid plain commit message returned to a structured request can be accepted. A structured request failure falls back to plain text within the same attempt. A response that fails structured composition or plain parsing counts toward the invalid-response limit before fallback. A format-valid response rejected by quality checks receives a corrective retry in the active response format.
 
-Retry waits start at one second and increase by one second per attempt, capped at 10 seconds. Rejection reasons appear without `--debug` and may identify the subject, first bullet, or invalid field. Corrective prompts include the rejected content and reason. Exhaustion exits before committing or pushing and preserves staged changes in a regular run.
+Retry waits start at one second and increase by one second per attempt, capped at 10 seconds. Rejection reasons appear without `--debug` and may identify the subject, first bullet, or invalid field. Corrective prompts include the rejected content and reason. When a response exceeds six bullets, the correction asks Ollama to merge related changes and omit minor details to produce two or three bullets. Exhaustion exits before committing or pushing and preserves staged changes in a regular run.

@@ -6,7 +6,7 @@
 
 </div>
 
-`git-ai` is a Bash CLI that generates English, scope-free Conventional Commit messages using Ollama. By default it stages repository changes with `git add -A`, scans staged additions with Gitleaks, generates a message, creates the commit, and pushes. Eligible Git change context may reach a local or network Ollama endpoint.
+`git-ai` is a Bash CLI that generates scope-free Conventional Commit messages using Ollama. By default it stages repository changes with `git add -A`, scans staged additions with Gitleaks, generates an English message, creates the commit, and pushes. Eligible Git change context may reach a local or network Ollama endpoint.
 
 ## Table of Contents
 
@@ -23,6 +23,7 @@
 - **Flexible staging.** Stage all changes, select hunks interactively, or reuse the existing index. [Staging and commit review](docs/usage.md#staging-and-commit-review)
 - **Context-aware generation.** Use complete eligible diffs when they fit the prompt budget, with ranked excerpts and optional analysis that samples one file per directory group for larger changes. [Prompt routing](docs/commit-generation.md#prompt-routing)
 - **Message validation.** Validate plain-text or structured responses against the commit format and request corrections when a response is rejected. [Fallbacks and retries](docs/commit-generation.md#fallbacks-and-retries)
+- **Indonesian commit messages.** Use `--id` or `-id` to translate the validated message prose with Ollama while preserving its Conventional Commit type and technical literals. [Indonesian translation](docs/commit-generation.md#indonesian-translation)
 - **Secret protection.** Gitleaks can block commits with potential secrets, while safe mode limits the diff context sent to Ollama. [Security controls](.github/SECURITY.md#security-controls)
 - **Isolated previews.** Use a temporary index and object database to preview a message while preserving the original index, refs, and stored Git objects. [Dry run](docs/usage.md#dry-run)
 - **Commit and push controls.** Review or edit the message before committing and use `--no-push` to keep the commit local. [CLI options](docs/usage.md#options)
@@ -43,8 +44,12 @@ flowchart TD
   fullDiff -->|No| fallback["Use Git metadata and any permitted excerpts or per-file summaries"]
   complete --> generate["Generate and validate the commit message"]
   fallback --> generate
-  generate -->|Message validated| preview{"Dry-run?"}
-  generate -->|Retries exhausted| generationFailed(["Stop before commit"])
+  generate -->|Message validated| translateRequested{"Indonesian translation requested?"}
+  generate -->|Retries exhausted| messageFailed(["Stop before commit"])
+  translateRequested -->|Yes| translate["Translate and validate the message"]
+  translateRequested -->|No| preview{"Dry-run?"}
+  translate -->|Translation validated| preview
+  translate -->|Retry exhausted| messageFailed
   preview -->|Yes| showMessage(["Display the preview"])
   preview -->|No| review["Review the message if requested"]
   review -->|Proceed| commit["Create the commit"]
@@ -99,7 +104,7 @@ Install the [runtime prerequisites](docs/installation.md#prerequisites) and make
 /path/to/git-auto-commit-ollama/git-ai.sh --dry-run --no-pull
 ```
 
-The preview preserves the original index, refs, and stored Git objects, skips commit and push, and still contacts Ollama. See [Dry Run](docs/usage.md#dry-run) for details. Once the command is [installed](docs/installation.md#install-the-git-ai-command), use `git-ai --interactive --no-push` to review the message before committing locally.
+The preview preserves the original index, refs, and stored Git objects, skips commit and push, and still contacts Ollama. Add `--id` to preview the message in Indonesian. See [Dry Run](docs/usage.md#dry-run) for details. Once the command is [installed](docs/installation.md#install-the-git-ai-command), use `git-ai --interactive --no-push` to review the message before committing locally.
 
 ## Documentation
 

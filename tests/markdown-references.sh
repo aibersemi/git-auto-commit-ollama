@@ -1035,6 +1035,7 @@ stage_text notes.md "$description"
 context
 assert_contains "$(build_system_prompt_text)" "1-${MAX_BODY_BULLETS} bullet lines" 'Multiple-file plain format'
 assert_contains "$(build_system_prompt_json)" "array containing 1-${MAX_BODY_BULLETS}" 'Multiple-file structured format'
+assert_contains "$(build_user_prompt 0)" "1-${MAX_BODY_BULLETS} bullets in total, regardless of the number of files" 'Multiple-file prompt groups changes into a bounded body'
 pass 'Initial and corrective prompts follow the staged file count and response format'
 
 start_case
@@ -1188,6 +1189,15 @@ case "$url" in
     if jq -e '.format.properties.files' >/dev/null <<<"$payload"; then
       content=$(jq -r '.messages[1].content' <<<"$payload" | awk 'previous == "[FILE]" {print} {previous = $0}' |
         jq -Rsc '{files: (split("\n") | map(select(length > 0)) | map({file: ., analysis: "Explain completed timeout handling."}))}')
+    elif jq -e '(.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message")' >/dev/null <<<"$payload"; then
+      translation_number=$(jq -s '[.[] | select((.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message"))] | length' "$TEST_REQUEST_DIR"/request.*)
+      jq -e --argjson expected "$TEST_TRANSLATION_SOURCE" '(.messages[1].content | fromjson) == $expected' >/dev/null <<<"$payload"
+      content="$TEST_TRANSLATION_TEXT"
+      case "$TEST_TRANSLATION_MODE/$translation_number" in
+        changed-literal/1) content="${content//"retry?v=2"/"retry?v=3"}" ;;
+        request-failed/1) exit 7 ;;
+        invalid-format/*) content="${content%%$'\n'*}" ;;
+      esac
     elif jq -e '.messages | length > 0' >/dev/null <<<"$payload"; then
       user_prompt=$(jq -r '.messages[1].content' <<<"$payload")
       commit_type='fix'
@@ -1196,7 +1206,16 @@ case "$url" in
       response_mode="${TEST_COMMIT_RESPONSE_MODE:-valid}"
       request_number=$(jq -s '[.[] | select((.messages[1].content // "") | contains("[COMMIT MESSAGE RULES]"))] | length' "$TEST_REQUEST_DIR"/request.*)
       invalid_format=0
+      extra_bullets=()
       case "$response_mode" in
+        translation-source)
+          if [[ "${TEST_TRANSLATION_REJECT_SOURCE:-0}" -eq 1 && "$user_prompt" != *'[PREVIOUS COMMIT MESSAGE CORRECTION]'* ]]; then
+            content='This source response must not be translated.'
+          elif jq -e '.format.properties.summary' >/dev/null <<<"$payload"; then
+            content=$(jq -c '{type:"fix",summary:.[0],bullets:.[1:]}' <<<"$TEST_TRANSLATION_SOURCE")
+          else
+            content=$(jq -r '"fix: " + .[0], (if length > 1 then "", (.[1:][] | "- " + .) else empty end)' <<<"$TEST_TRANSLATION_SOURCE")
+          fi ;;
         inline-code)
           summary='preserve `timeout` handling'
           bullet='Preserve pending changes after `Ollama` requests.' ;;
@@ -1210,6 +1229,15 @@ case "$url" in
             content='{"type":"fix","summary":42,"bullets":[]}'
           else
             [[ "$user_prompt" == *'[structured.invalid_fields]'* && "$user_prompt" == *'"summary":42'* ]] || exit 97
+          fi ;;
+        too-many-bullets)
+          if [[ "$request_number" -eq 1 ]]; then
+            for bullet_number in {2..8}; do
+              extra_bullets+=("Describe timeout handling change $bullet_number.")
+            done
+          else
+            [[ "$user_prompt" == *'[body.too_many_bullets]'* && "$user_prompt" == *'Reduce the body to two or three bullets by merging related changes and omitting minor details.'* ]] || exit 97
+            extra_bullets+=('Retain retry limits for interrupted requests.')
           fi ;;
         retry|retry-plain)
           if [[ "$user_prompt" != *'[PREVIOUS COMMIT MESSAGE CORRECTION]'* ]]; then
@@ -1232,12 +1260,12 @@ case "$url" in
       esac
       if [[ "$invalid_format" -eq 1 ]]; then
         content='not a commit message'
-      elif [[ "$response_mode" == invalid-structured-fields && "$request_number" -eq 1 ]]; then
+      elif [[ "$response_mode" == translation-source || ( "$response_mode" == invalid-structured-fields && "$request_number" -eq 1 ) ]]; then
         :
       elif [[ "$response_mode" != retry-plain ]] && jq -e '.format.properties.summary' >/dev/null <<<"$payload"; then
         content=$(jq -nc --arg type "$commit_type" --arg summary "$summary" --arg bullet "$bullet" '{type:$type,summary:$summary,bullets:[$bullet]}')
       else
-        content=$(printf '%s: %s\n\n- %s' "$commit_type" "$summary" "$bullet")
+        content=$(printf '%s: %s\n\n' "$commit_type" "$summary"; printf -- '- %s\n' "$bullet" "${extra_bullets[@]}")
       fi
     else
       content='Ready.'
@@ -1355,6 +1383,7 @@ pass 'Fallback endpoint resolves conservative capacity before analysis'
 
 PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --help > "$test_root/help.out"
 assert_contains "$(cat "$test_root/help.out")" MAX_PROMPT_CHARS 'Help documents the input budget'
+assert_contains "$(cat "$test_root/help.out")" '-id, --id' 'Help documents both Indonesian translation flags'
 for invalid_budget in invalid 16383 65537; do
   printf '\nMAX_PROMPT_CHARS="%s"\n' "$invalid_budget" >> "$test_root/git-ai.conf"
   if PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner > "$test_root/cli.out" 2> "$test_root/cli.err"; then
@@ -1406,6 +1435,7 @@ for specification in \
   '0 inline-code 1 success' \
   '1 inline-code 1 success' \
   '0 format-twice 3 success' \
+  '0 too-many-bullets 2 success' \
   '1 format-twice 3 success' \
   '1 invalid-structured-fields 2 success' \
   '0 runtime-fixtures 1 success' \
@@ -1462,6 +1492,10 @@ for specification in \
   if [[ "$response_mode" == invalid-structured-fields ]]; then
     assert_contains "$(cat "$test_root/cli.err")" '[structured.invalid_fields]' 'Structured rejection is visible without debug mode'
   fi
+  if [[ "$response_mode" == too-many-bullets ]]; then
+    assert_contains "$(cat "$test_root/cli.err")" '[body.too_many_bullets]' 'Excess bullets still fail validation'
+    assert_contains "$(cat "$test_root/cli.out")" '- Retain retry limits for interrupted requests.' 'Preview uses the corrected body'
+  fi
   assert_absent "$(cat "$test_root/cli.err")" 'Using fallback' 'No unchecked message fallback'
   assert_equal "$(git ls-files --stage -z | git hash-object --stdin)" "$cli_staged_before" "$response_mode preserves staged content"
   if [[ "$outcome" == success ]]; then
@@ -1473,6 +1507,80 @@ for specification in \
   request_count=$(jq -s '[.[] | select((.messages[1].content // "") | contains("[COMMIT MESSAGE RULES]"))] | length' "$TEST_REQUEST_DIR"/request.*)
   assert_equal "$request_count" "$expected_requests" "$response_mode bounded API calls"
   pass "CLI $structured/$response_mode: $expected_requests requests, $outcome, no Git mutations"
+done
+
+translation_subject='preserve retryLimit in src/timeout.sh for API requests'
+translation_bullet1='Preserve git add -A in "CLI Usage" with --dry-run.'
+translation_bullet2='Use https://api.example.invalid/retry?v=2 for RETRY_LIMIT.'
+translated_subject='Pertahankan retryLimit di src/timeout.sh untuk request API'
+translated_bullet1='Pertahankan git add -A di "CLI Usage" dengan --dry-run.'
+translated_bullet2='Gunakan https://api.example.invalid/retry?v=2 untuk RETRY_LIMIT.'
+
+for specification in \
+  'none multi valid 0 0 0' \
+  '--id single valid 1 0 1' \
+  '-id multi valid 0 1 1' \
+  '--id multi changed-literal 0 0 2' \
+  '--id multi request-failed 0 0 2' \
+  '--id multi invalid-format 0 0 2'; do
+  read -r flag fixture mode structured reject_source expected_requests <<< "$specification"
+  start_case
+  stage_source
+  source_lines=("$translation_subject")
+  translated_lines=("$translated_subject")
+  if [[ "$fixture" == multi ]]; then
+    stage_text notes.md "$description"
+    source_lines+=("$translation_bullet1" "$translation_bullet2")
+    translated_lines+=("$translated_bullet1" "$translated_bullet2")
+  fi
+
+  prompt=$(printf '%s\n' "${source_lines[@]}" | jq -Rsc 'split("\n") | .[:-1]')
+  translated_text=$(printf '%s\n' "${translated_lines[@]}")
+  printf '\nUSE_STRUCTURED_OUTPUT="%s"\n' "$structured" >> "$test_root/git-ai.conf"
+  export TEST_REQUEST_DIR="$test_root/requests/translation-$flag-$fixture-$mode"
+  mkdir -p "$TEST_REQUEST_DIR/scratch"
+  cli_index_before=$(git hash-object "$GIT_INDEX_FILE")
+  cli_refs_before=$(git show-ref --head)
+  cli_objects_before=$(git cat-file --batch-all-objects --batch-check='%(objectname)' | git hash-object --stdin)
+  options=()
+  [[ "$flag" == none ]] || options+=("$flag")
+  cli_status=0
+  TMPDIR="$TEST_REQUEST_DIR/scratch" TEST_COMMIT_RESPONSE_MODE=translation-source TEST_TRANSLATION_REJECT_SOURCE="$reject_source" \
+    TEST_TRANSLATION_SOURCE="$prompt" TEST_TRANSLATION_TEXT="$translated_text" TEST_TRANSLATION_MODE="$mode" \
+    PATH="$test_root/fast-bin:$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner --no-stage --no-file-analysis \
+    "${options[@]}" > "$test_root/cli.out" 2> "$test_root/cli.err" || cli_status=$?
+
+  if [[ "$mode" == invalid-format ]]; then
+    assert_equal "$cli_status" 1 'Translation exhaustion fails'
+    assert_contains "$(cat "$test_root/cli.err")" '[translation.line_count]' 'Invalid translation format is reported'
+    assert_contains "$(cat "$test_root/cli.err")" 'Failed to translate the commit message into Indonesian after 2 attempts' 'Translation error is visible'
+    assert_absent "$(cat "$test_root/cli.out")" 'Commit message "' 'Failed translation never publishes a preview'
+  else
+    assert_equal "$cli_status" 0 "$flag/$fixture/$mode succeeds"
+    if [[ "$flag" == none ]]; then
+      expected_message=$(compose_commit_message fix "${source_lines[@]}")
+    else
+      expected_message=$(compose_commit_message fix "${translated_lines[@]}")
+    fi
+    assert_contains "$(cat "$test_root/cli.out")" "Commit message \"$expected_message\"" 'Preview preserves the prefix and ordered message fields'
+  fi
+  if [[ "$mode" == changed-literal ]]; then
+    assert_contains "$(cat "$test_root/cli.err")" '[translation.changed_literal]' 'A changed URL query triggers a translation retry'
+  fi
+  if [[ "$reject_source" -eq 1 ]]; then
+    assert_contains "$(cat "$test_root/cli.err")" 'AI response rejected:' 'The initial English source was rejected'
+  fi
+
+  translation_requests=$(jq -cs '[.[] | select((.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message"))]' "$TEST_REQUEST_DIR"/request.*)
+  assert_equal "$(jq 'length' <<< "$translation_requests")" "$expected_requests" 'Translation request budget'
+  jq -e --argjson source "$prompt" 'all(.[]; (.messages | length) == 2 and .model == "test-model" and has("format") == false and (.messages[1].content | fromjson) == $source)' \
+    <<< "$translation_requests" >/dev/null || fail 'Translation requests use only validated prose and the selected model'
+  assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" 'Translation dry-run preserves index'
+  assert_equal "$(git show-ref --head)" "$cli_refs_before" 'Translation dry-run preserves refs'
+  assert_equal "$(git cat-file --batch-all-objects --batch-check='%(objectname)' | git hash-object --stdin)" "$cli_objects_before" 'Translation dry-run preserves objects'
+  [[ ! -e "$TEST_MUTATION_LOG" && ! -e .git/git-ai.lock ]] || fail 'Translation dry-run attempted Git mutation or leaked its lock'
+  if compgen -G "$TEST_REQUEST_DIR/scratch/*" >/dev/null; then fail 'Translation dry-run leaked temporary files'; fi
+  pass "Translation CLI $flag/$fixture/$mode: $expected_requests translation requests and no Git mutations"
 done
 
 assert_equal "$(git show-ref)" "$original_refs" 'Original refs preserved'

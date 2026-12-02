@@ -135,6 +135,8 @@ Do not disclose exploit details before a fix is available or before agreeing on 
 
 Ollama preflight checks endpoint availability and model readiness before staging or scanning and sends no repository diff. Analysis and final generation can send file names, statuses, Git statistics and summaries, eligible complete diffs, excerpts, per-file summaries, and rejected message candidates during corrections. A preview uses the same network integration as a regular run. [Host resolution](../docs/configuration.md#ollama-host-resolution)
 
+With `--id` or `-id`, a separate chat request to the active endpoint sends the validated subject summary and bullet text as untrusted translation input. That text can contain details carried over from generation. The translation request includes no separate diffs, Git metadata, or per-file analyses. [Indonesian translation](../docs/commit-generation.md#indonesian-translation)
+
 File paths, diffs, documentation including `AGENTS.md`, analysis responses, and prior commit candidates are untrusted input to prompts. Instructions tell the model to treat them as data. That reduces prompt-injection risk without verifying the factual accuracy of the generated message. Review the final result against the staged changes.
 
 ### Gitleaks Commit Guard

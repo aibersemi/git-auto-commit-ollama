@@ -18,7 +18,7 @@ With `--interactive`, accept the generated message, decline with `n`, or edit it
 
 ## Dry Run
 
-Use `git-ai --dry-run --no-pull` to preview a message. The CLI copies the current index to a temporary directory or starts with an empty index. Git writes new blobs and other objects to a temporary object database and reads existing objects through Git alternates. Staging, secret scanning, and reference collection share the temporary index and can read both sets of objects.
+Use `git-ai --dry-run --no-pull` to preview a message or add `--id` for an Indonesian preview. The CLI copies the current index to a temporary directory or starts with an empty index. Git writes new blobs and other objects to a temporary object database and reads existing objects through Git alternates. Staging, secret scanning, and reference collection share the temporary index and can read both sets of objects.
 
 Dry-run preserves the original index contents, refs, working files, and stored Git objects. Git can refresh timestamps on existing objects or shared index files it reuses. Dry-run skips interactive commit review, commit hooks, commits, and pushes. The CLI removes its temporary directory on process exit, including after a scan or generation failure.
 
@@ -40,11 +40,12 @@ With push enabled, a branch with an upstream runs plain `git push`, which follow
 | `-v`, `--version` | Show the CLI version and exit. |
 | `-s`, `--status` | Run `git status` and exit before Ollama and scanner checks. |
 | `-n`, `--no-push` | Skip pushing after a commit. |
-| `-m MODEL`, `--model MODEL`, `--model=MODEL` | Override the model for this invocation, including availability checks, pull, warm-up, analysis, and generation. |
+| `-m MODEL`, `--model MODEL`, `--model=MODEL` | Override the model for this invocation, including availability checks, pull, warm-up, analysis, generation, and translation. |
 | `-p`, `--patch` | Stage interactively with `git add -p`. |
 | `-i`, `--interactive` | Review or edit the generated message before committing. |
 | `--no-stage` | Use existing staged changes. |
 | `-d`, `--dry-run` | Generate a preview using a temporary index and object database. |
+| `-id`, `--id` | Translate the validated subject summary and bullet text into Indonesian using Ollama. [Indonesian translation](commit-generation.md#indonesian-translation) |
 | `--debug` | Print diagnostics. See [Debug Output](../.github/SECURITY.md#debug-output) for exposure limits. |
 | `--force-diff` | Override safe mode for diff transmission. See [Overrides](../.github/SECURITY.md#overrides). |
 | `-f`, `--force` | Skip the scan and override safe mode. See [Overrides](../.github/SECURITY.md#overrides). |

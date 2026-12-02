@@ -9,7 +9,7 @@ This project is a Bash CLI that generates Git commit messages with Ollama. Treat
 ## Language
 
 - Use Bahasa Indonesia for conversations with the user, explanations, and work summaries.
-- Use English for every repository artifact, including source code, code comments, help text, prompts, user-facing output, errors, debug messages, generated commit messages, configuration comments, documentation, templates, workflows, and agent instructions.
+- Use English for every repository artifact, including source code, code comments, help text, prompts, user-facing output, errors, debug messages, configuration comments, documentation, templates, workflows, and agent instructions. Generated commit messages default to English. The `--id` and `-id` options allow Indonesian prose in the generated subject summary and body while preserving the commit type and technical literals.
 - Keep technical terms, headings, API and library names, commands, file and branch names, and other established identifiers in their conventional English form.
 
 ## Documentation

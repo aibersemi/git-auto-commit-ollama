@@ -18,7 +18,10 @@ flowchart TD
     H --> I[Check safe mode and collect Git context]
     I --> J[Select context and run optional per-file analysis]
     J --> K[Generate and validate message]
-    K --> L{Dry-run?}
+    K --> P{Indonesian translation requested?}
+    P -->|Yes| Q[Translate and validate message]
+    P -->|No| L{Dry-run?}
+    Q --> L
     L -->|Yes| M[Print preview]
     L -->|No| N[Review if requested and commit]
     N --> O[Push if enabled]
@@ -30,7 +33,7 @@ Help and version work outside a Git repository. Status requires a working tree. 
 
 - **Git.** Context and staged-change policy read the selected index. Ordinary staging, committing, and pushing run sequentially. Independent context reads can run concurrently after the policy decision. See [CLI Usage](usage.md) for the operation boundaries.
 - **Gitleaks.** An external process scans staged additions and produces a private JSON report. The CLI validates its result before collecting AI context. See [Gitleaks Commit Guard](../.github/SECURITY.md#gitleaks-commit-guard) for report handling and failure behavior.
-- **Ollama.** The CLI is an HTTP client for `/api/tags`, `/api/ps`, and `/api/chat`. Requests run against the [active endpoint](configuration.md#ollama-host-resolution), with readiness checked before staging and analysis and generation performed afterward. See [Commit Message Generation](commit-generation.md#ollama-request-contract) for request and response handling.
+- **Ollama.** The CLI is an HTTP client for `/api/tags`, `/api/ps`, and `/api/chat`. Requests run against the [active endpoint](configuration.md#ollama-host-resolution), with readiness checked before staging and analysis, generation, and optional translation performed afterward. See [Commit Message Generation](commit-generation.md#ollama-request-contract) for request and response handling.
 - **GitHub Actions.** Repository CI and release publication run separately from the CLI. See [Repository Automation](automation.md) for triggers, permissions, and release validation.
 
 There are no application routes, application accounts, or database. References to APIs, permissions, schemas, and databases in the generation logic help classify changes in the repository being analyzed.
