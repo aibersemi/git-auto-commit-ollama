@@ -3556,10 +3556,10 @@ parse_commit_response() (
   "$@"
 )
 
-commit_translation_literals() {
-  # Compare recognizable literals per line while allowing Indonesian word order.
-  printf '%s\n' "$@" | jq -Rc '
-    [scan("(?x)
+commit_translation_preserves_literals() {
+  # The input contains all source lines followed by all translated lines.
+  jq -Rne '
+    def literal_pattern: "(?x)
       (?<![\\w-])(?:
         [a-zA-Z][a-zA-Z0-9+.-]*://[^\\s<>\"\u0027()]+ |
         \"[^\"]+\" | \u0027[^\u0027]+\u0027 |
@@ -3569,7 +3569,29 @@ commit_translation_literals() {
         git[ ](?:add|branch|checkout|clone|commit|diff|fetch|init|log|merge|pull|push|rebase|reset|restore|revert|show|stash|status|switch|tag) |
         git-ai | commit[ ]message | [a-zA-Z][a-zA-Z0-9]*_\\w+ |
         [a-zA-Z][a-z0-9]+[A-Z][\\w]* | [A-Z][A-Z0-9]+
-      )(?![\\w-])") | sub("[.,;:!?]+$"; "")] | sort
+      )(?![\\w-])";
+
+    def counts: reduce .[] as $word ({}; .[$word] += 1);
+    def literal_counts: [scan(literal_pattern) | sub("[.,;:!?]+$"; "")] | counts;
+
+    def preserves_literals($source; $translation):
+      ($source | literal_counts) as $expected |
+      ($translation | literal_counts) as $actual |
+      if $expected == $actual then true
+      elif any($expected | to_entries[]; ($actual[.key] // 0) < .value) then false
+      else
+        # Allow capitalization of source prose words, excluding protected spans.
+        ($source | gsub(literal_pattern; " ") |
+          [scan("(?<![\\w-])[a-zA-Z][a-zA-Z0-9]+(?![\\w-])") | ascii_downcase] | counts) as $prose_words |
+        [$actual | to_entries[] | .value -= ($expected[.key] // 0) | select(.value > 0)] as $extra |
+        all($extra[]; .key | test("^[a-zA-Z][a-zA-Z0-9]+$")) and
+        all($extra | group_by(.key | ascii_downcase)[];
+          (map(.value) | add) <= ($prose_words[.[0].key | ascii_downcase] // 0))
+      end;
+
+    [inputs] as $lines |
+    ($lines | length / 2) as $line_count |
+    all(range($line_count); . as $index | preserves_literals($lines[$index]; $lines[$index + $line_count]))
   '
 }
 
@@ -3592,11 +3614,8 @@ compose_commit_translation() {
 
   lines[0]="${lines[0]%.}"
   validate_commit_message_fields "$type" "${lines[@]}" || return 1
-  local source_literals translated_literals
-  source_literals=$(commit_translation_literals "$@") || return 1
-  translated_literals=$(commit_translation_literals "${lines[@]}") || return 1
-  if [[ "$source_literals" != "$translated_literals" ]]; then
-    validation_fail "translation.changed_literal" "Copy recognizable technical literals exactly in their original line."
+  if ! printf '%s\n' "$@" "${lines[@]}" | commit_translation_preserves_literals >/dev/null; then
+    validation_fail "translation.changed_literal" "Copy recognizable technical literals exactly in their original line. Only capitalize names or acronyms that already appear as words in that source line."
     return 1
   fi
   compose_commit_message "$type" "${lines[@]}"

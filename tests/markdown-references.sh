@@ -1512,6 +1512,26 @@ for specification in \
   pass "CLI $structured/$response_mode: $expected_requests requests, $outcome, no Git mutations"
 done
 
+STAGED_FILE_COUNT=2
+source_summary='improve whatsapp ai drafts in src/timeout.sh'
+source_bullet='Preserve the API identifier retryLimit.'
+translated_summary='Tingkatkan draf WhatsApp AI di src/timeout.sh'
+translated_bullet='Pertahankan identifier API retryLimit.'
+translated_message=$(parse_commit_response compose_commit_translation fix "$translated_summary"$'\n'"$translated_bullet" "$source_summary" "$source_bullet") || fail "$translated_message"
+assert_equal "$translated_message" "$(compose_commit_message fix "$translated_summary" "$translated_bullet")" 'Translation can capitalize names and acronyms already present in source prose'
+for candidate in \
+  "Tingkatkan draf WhatsApp AI AI di src/timeout.sh"$'\n'"$translated_bullet" \
+  "Tingkatkan draf WhatsApp AI HTML di src/timeout.sh"$'\n'"$translated_bullet" \
+  "Tingkatkan draf WhatsApp AI TIMEOUT di src/timeout.sh"$'\n'"$translated_bullet" \
+  "Tingkatkan draf WhatsApp di src/timeout.sh"$'\n'"$translated_bullet AI." \
+  "$translated_summary"$'\n'"Pertahankan identifier API retrylimit."; do
+  if issue=$(parse_commit_response compose_commit_translation fix "$candidate" "$source_summary" "$source_bullet"); then
+    fail "Unexpected acceptance of changed translation literals: $issue"
+  fi
+  assert_contains "$issue" '[translation.changed_literal]' 'Only same-line capitalization of existing source words is allowed'
+done
+pass 'Translation accepts source-grounded capitalization and rejects changed or added literals'
+
 translation_subject='preserve retryLimit in src/timeout.sh for API requests'
 translation_bullet1='Preserve git add -A in "CLI Usage" with --dry-run.'
 translation_bullet2='Use https://api.example.invalid/retry?v=2 for RETRY_LIMIT.'
