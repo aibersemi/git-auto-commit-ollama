@@ -3590,6 +3590,7 @@ compose_commit_translation() {
     fi
   done
 
+  lines[0]="${lines[0]%.}"
   validate_commit_message_fields "$type" "${lines[@]}" || return 1
   local source_literals translated_literals
   source_literals=$(commit_translation_literals "$@") || return 1

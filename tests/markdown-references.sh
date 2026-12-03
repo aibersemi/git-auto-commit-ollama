@@ -1197,6 +1197,9 @@ case "$url" in
         changed-literal/1) content="${content//"retry?v=2"/"retry?v=3"}" ;;
         request-failed/1) exit 7 ;;
         invalid-format/*) content="${content%%$'\n'*}" ;;
+        trailing-period/*)
+          summary=${content%%$'\n'*}
+          content="${summary}.${content#"$summary"}" ;;
       esac
     elif jq -e '.messages | length > 0' >/dev/null <<<"$payload"; then
       user_prompt=$(jq -r '.messages[1].content' <<<"$payload")
@@ -1520,6 +1523,7 @@ for specification in \
   'none multi valid 0 0 0' \
   '--id single valid 1 0 1' \
   '-id multi valid 0 1 1' \
+  '--id multi trailing-period 0 0 1' \
   '--id multi changed-literal 0 0 2' \
   '--id multi request-failed 0 0 2' \
   '--id multi invalid-format 0 0 2'; do
