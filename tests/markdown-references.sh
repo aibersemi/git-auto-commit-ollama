@@ -1532,12 +1532,30 @@ for candidate in \
 done
 pass 'Translation accepts source-grounded capitalization and rejects changed or added literals'
 
+source_summary='normalize catalog SKUs in src/SKUs.json'
+source_bullet='Reconcile SPUs and duplicate SPUs in "Catalog SKUs".'
+translated_summary='Normalisasi SKU katalog di src/SKUs.json'
+translated_bullet='Rekonsiliasi SPU dan SPU duplikat di "Catalog SKUs".'
+translated_message=$(parse_commit_response compose_commit_translation fix "$translated_summary"$'\n'"$translated_bullet" "$source_summary" "$source_bullet") || fail "$translated_message"
+assert_equal "$translated_message" "$(compose_commit_message fix "$translated_summary" "$translated_bullet")" 'Translation may omit the plural suffix from standalone acronyms'
+for candidate in \
+  'Normalisasi SPU katalog di src/SKUs.json'$'\n''Rekonsiliasi SKU dan SPU duplikat di "Catalog SKUs".' \
+  "$translated_summary"$'\n''Rekonsiliasi SPU duplikat di "Catalog SKUs".' \
+  'Normalisasi SKU katalog di src/SKU.json'$'\n'"$translated_bullet" \
+  "$translated_summary"$'\n''Rekonsiliasi SPU dan SPU duplikat di "Catalog SKU".'; do
+  if issue=$(parse_commit_response compose_commit_translation fix "$candidate" "$source_summary" "$source_bullet"); then
+    fail "Unexpected acceptance of changed translation literals: $issue"
+  fi
+  assert_contains "$issue" '[translation.changed_literal]' 'Translation preserves acronym counts per line and exact spelling inside paths and titles'
+done
+pass 'Translation handles plural acronyms while preserving paths and titles'
+
 translation_subject='preserve retryLimit in src/timeout.sh for API requests'
 translation_bullet1='Preserve git add -A in "CLI Usage" with --dry-run.'
-translation_bullet2='Use https://api.example.invalid/retry?v=2 for RETRY_LIMIT.'
+translation_bullet2='Use https://api.example.invalid/retry?v=2 for RETRY_LIMIT across APIs.'
 translated_subject='Pertahankan retryLimit di src/timeout.sh untuk request API'
 translated_bullet1='Pertahankan git add -A di "CLI Usage" dengan --dry-run.'
-translated_bullet2='Gunakan https://api.example.invalid/retry?v=2 untuk RETRY_LIMIT.'
+translated_bullet2='Gunakan https://api.example.invalid/retry?v=2 untuk RETRY_LIMIT di semua API.'
 
 for specification in \
   'none multi valid 0 0 0' \
