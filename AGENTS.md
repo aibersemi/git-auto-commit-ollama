@@ -4,7 +4,7 @@ These instructions apply to the entire `git-auto-commit-ollama` repository.
 
 ## Purpose
 
-This project is a Bash CLI that generates Git commit messages with Ollama. Treat changes to staging, commits, pushes, secret scanning, prompt generation, and Ollama endpoints as high-risk areas.
+This project is a Bash CLI that generates Git commit messages with Ollama or OpenAI. Treat changes to staging, commits, pushes, secret scanning, prompt generation, model provider endpoints, and credential handling as high-risk areas.
 
 ## Language
 
@@ -47,7 +47,7 @@ This project is a Bash CLI that generates Git commit messages with Ollama. Treat
 
 - Safe mode and the secret guard must remain conservative by default.
 - `--force-diff` and `--allow-secret-commit` must remain explicit overrides.
-- `--dry-run` must not create a commit, push, or permanently change Git state. It may still contact Ollama and, without `--no-pull`, pull a missing model.
+- `--dry-run` must not create a commit, push, or permanently change Git state. It may still contact the selected model provider and, with Ollama and without `--no-pull`, pull a missing model.
 - `--no-push` must always prevent pushing.
 - `--no-stage` must use existing staged changes and must not stage automatically.
 - Do not add telemetry, analytics, or new network calls without explicit discussion.
@@ -79,7 +79,7 @@ printf 'hello\n' > sample.txt
 /path/to/git-auto-commit-ollama/git-ai.sh --dry-run --no-push --no-banner --no-pull
 ```
 
-This smoke test still requires an active Ollama endpoint and an available model. If Ollama is unavailable, do not fabricate a runtime result. Report that runtime validation was not run and explain why.
+The smoke test requires an available model on the active provider. For OpenAI, use only synthetic changes and an authorized API key. Follow [Isolated Runtime Smoke Test](docs/verification.md#isolated-runtime-smoke-test) and report when an endpoint or credential prevents live validation.
 
 ## Review Output
 

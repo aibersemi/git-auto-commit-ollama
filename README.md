@@ -6,7 +6,7 @@
 
 </div>
 
-`git-ai` is a Bash CLI that generates scope-free Conventional Commit messages using Ollama. By default it stages repository changes with `git add -A`, scans staged additions with Gitleaks, generates an English message, creates the commit, and pushes. Eligible Git change context may reach a local or network Ollama endpoint.
+`git-ai` is a Bash CLI that generates scope-free Conventional Commit messages using Ollama or OpenAI. By default it stages repository changes with `git add -A`, scans staged additions with Gitleaks, generates an English message with Ollama, creates the commit, and pushes.
 
 ## Table of Contents
 
@@ -20,11 +20,12 @@
 
 ## Features
 
+- **Model providers.** Use Ollama by default or enable OpenAI with GPT-6 Luna. [Model provider](docs/configuration.md#model-provider)
 - **Flexible staging.** Stage all changes, select hunks interactively, or reuse the existing index. [Staging and commit review](docs/usage.md#staging-and-commit-review)
 - **Context-aware generation.** Use complete eligible diffs when they fit the prompt budget, with ranked excerpts and optional analysis that samples one file per directory group for larger changes. [Prompt routing](docs/commit-generation.md#prompt-routing)
 - **Message validation.** Validate plain-text or structured responses against the commit format and request corrections when a response is rejected. [Fallbacks and retries](docs/commit-generation.md#fallbacks-and-retries)
-- **Indonesian commit messages.** Use `--id` or `-id` to translate the validated message prose with Ollama while preserving its Conventional Commit type and technical literals. [Indonesian translation](docs/commit-generation.md#indonesian-translation)
-- **Secret protection.** Gitleaks can block commits with potential secrets, while safe mode limits the diff context sent to Ollama. [Security controls](.github/SECURITY.md#security-controls)
+- **Indonesian commit messages.** Use `--id` or `-id` to translate the validated message prose while preserving its Conventional Commit type and technical literals. [Indonesian translation](docs/commit-generation.md#indonesian-translation)
+- **Secret protection.** Gitleaks can block commits with potential secrets, while safe mode limits the diff context sent to the active provider. [Security controls](.github/SECURITY.md#security-controls)
 - **Isolated previews.** Use a temporary index and object database to preview a message while preserving the original index, refs, and stored Git objects. [Dry run](docs/usage.md#dry-run)
 - **Commit and push controls.** Review or edit the message before committing and use `--no-push` to keep the commit local. [CLI options](docs/usage.md#options)
 
@@ -33,7 +34,7 @@
 ```mermaid
 flowchart TD
   start(["Acquire the lock in a Git working tree"]) --> prepare["Use a temporary index and object database for dry-run"]
-  prepare --> preflight["Check configuration, tools, and Ollama readiness"]
+  prepare --> preflight["Check configuration, tools, and provider requirements"]
   preflight --> stage["Stage changes or reuse the index"]
   stage -->|Staged changes available| secretGuard["Apply the Gitleaks commit policy"]
   stage -->|No staged changes| noChanges(["Exit before generation"])
@@ -45,11 +46,11 @@ flowchart TD
   complete --> generate["Generate and validate the commit message"]
   fallback --> generate
   generate -->|Message validated| translateRequested{"Indonesian translation requested?"}
-  generate -->|Retries exhausted| messageFailed(["Stop before commit"])
+  generate -->|Generation failed| messageFailed(["Stop before commit"])
   translateRequested -->|Yes| translate["Translate and validate the message"]
   translateRequested -->|No| preview{"Dry-run?"}
   translate -->|Translation validated| preview
-  translate -->|Retry exhausted| messageFailed
+  translate -->|Translation failed| messageFailed
   preview -->|Yes| showMessage(["Display the preview"])
   preview -->|No| review["Review the message if requested"]
   review -->|Proceed| commit["Create the commit"]
@@ -98,24 +99,26 @@ If dependency, test, documentation, generated artifact, or configuration changes
 
 ## Quick Start
 
-Install the [runtime prerequisites](docs/installation.md#prerequisites) and make the configured model available on a [trusted Ollama endpoint](docs/configuration.md#ollama-host-resolution). Clone this project, then change to the Git repository whose changes you want to preview.
+Install the [runtime prerequisites](docs/installation.md#prerequisites) and clone this project. For Ollama, make `DEFAULT_OLLAMA_MODEL` available on the [configured server](docs/configuration.md#ollama-host-resolution). For OpenAI, set `MODEL_PROVIDER="openai"` in `git-ai.conf` and provide `OPENAI_API_KEY`. The shipped `DEFAULT_OPENAI_MODEL` is `gpt-6-luna`. [OpenAI setup](docs/installation.md#prepare-openai)
+
+Change to the Git repository whose changes you want to preview.
 
 ```bash
 /path/to/git-auto-commit-ollama/git-ai.sh --dry-run --no-pull
 ```
 
-The preview preserves the original index, refs, and stored Git objects, skips commit and push, and still contacts Ollama. Add `--id` to preview the message in Indonesian. See [Dry Run](docs/usage.md#dry-run) for details. Once the command is [installed](docs/installation.md#install-the-git-ai-command), use `git-ai --interactive --no-push` to review the message before committing locally.
+The preview preserves the original index, refs, and stored Git objects. It sends eligible staged context to the selected provider, then displays the message without committing or pushing. Add `--id` to preview the message in Indonesian. See [Dry Run](docs/usage.md#dry-run) for details. Once the command is [installed](docs/installation.md#install-the-git-ai-command), use `git-ai --interactive --no-push` to review the message before committing locally.
 
 ## Documentation
 
 | Guide | Contents |
 | --- | --- |
-| [Installation](docs/installation.md) | Linux prerequisites, Ollama setup, direct execution, install, and uninstall. |
+| [Installation](docs/installation.md) | Linux prerequisites, provider setup, direct execution, install, and uninstall. |
 | [CLI Usage](docs/usage.md) | Commands, flags, staging, dry-run, message review, and push behavior. |
-| [Configuration](docs/configuration.md) | Config file precedence, defaults, Ollama endpoints, and worker capacity. |
+| [Configuration](docs/configuration.md) | Config file precedence, provider settings, and worker capacity. |
 | [Commit Message Generation](docs/commit-generation.md) | Reference selection, prompt budgets, file analysis, message format, and retries. |
-| [Security Policy](.github/SECURITY.md) | Vulnerability reporting, data sent to Ollama, Gitleaks, safe mode, overrides, and debug output. |
-| [Troubleshooting](docs/troubleshooting.md) | Diagnose installation, Ollama, staging, scanner, generation, and Git failures. |
+| [Security Policy](.github/SECURITY.md) | Vulnerability reporting, data sent to providers, Gitleaks, safe mode, overrides, and debug output. |
+| [Troubleshooting](docs/troubleshooting.md) | Diagnose installation, provider, staging, scanner, generation, and Git failures. |
 | [Architecture](docs/architecture.md) | Runtime flow, components, integration boundaries, and documentation ownership. |
 | [Verification](docs/verification.md) | Documentation checks, Bash regression suites, and isolated smoke tests. |
 | [Repository Automation](docs/automation.md) | CI, release validation, workflow permissions, and stale issue handling. |

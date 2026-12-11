@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests use isolated repositories and indexes with mocked Ollama responses.
+# Regression tests use isolated repositories and indexes with mocked model responses.
 # Runtime configuration variables are consumed by the dynamically loaded library.
 # shellcheck disable=SC2034
 set -euo pipefail
@@ -1084,7 +1084,7 @@ TEST_ADAPTIVE_REQUEST_DIR="$test_root/adaptive-requests"
 mkdir "$TEST_ADAPTIVE_REQUEST_DIR"
 analyze_files_individually 2> "$test_root/analysis.log"
 jq -se --argjson diff_limit "$FILE_ANALYSIS_MAX_DIFF_CHARS" \
-  --argjson prompt_limit "$MAX_PROMPT_CHARS" --argjson output_tokens "$FILE_ANALYSIS_NUM_PREDICT_PER_FILE" '
+  --argjson prompt_limit "$MAX_PROMPT_CHARS" --argjson output_tokens "$FILE_ANALYSIS_OUTPUT_TOKENS" '
   length == 1 and (.[0] |
     .timeout == 25 and .output_tokens == $output_tokens and
     ((.system | length) + (.user | length)) <= $prompt_limit and
@@ -1166,18 +1166,61 @@ payload='{}'
 output_file=''
 http_output=0
 url=''
+auth_config=''
+if [[ -n "${TEST_OPENAI_KEY:-}" ]]; then
+  [[ "$*" != *"$TEST_OPENAI_KEY"* && -z "${OPENAI_API_KEY:-}" && -z "${OPENAI_API_TOKEN:-}" ]] || exit 96
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--data-binary)
       if [[ "$2" == @- ]]; then payload=$(cat); else payload="$2"; fi
       shift 2 ;;
     -o) output_file="$2"; shift 2 ;;
+    --write-out) shift 2 ;;
     -w) http_output=1; shift 2 ;;
+    --config) auth_config=$(<"$2"); shift 2 ;;
     --connect-timeout|--max-time|-H) shift 2 ;;
-    http://*) url="$1"; shift ;;
+    http://*|https://*) url="$1"; shift ;;
     *) shift ;;
   esac
 done
+if [[ -n "${TEST_OPENAI_KEY:-}" ]]; then
+  [[ "$url" == 'https://api.openai.com/v1/responses' ]] || exit 97
+  [[ "$auth_config" == "header = \"Authorization: Bearer $TEST_OPENAI_KEY\"" ]] || exit 97
+  printf '%s\n' "$payload" >> "$TEST_OPENAI_REQUEST_LOG"
+  if [[ "${TEST_OPENAI_RATE_LIMIT_ONCE:-0}" -eq 1 && $(wc -l < "$TEST_OPENAI_REQUEST_LOG") -eq 1 ]]; then
+    printf '%s\n429' '{"error":{"code":"rate_limit_exceeded"}}'
+    exit 0
+  fi
+  case "${TEST_OPENAI_HTTP_STATUS:-200}" in
+    200) ;;
+    429)
+      printf '%s\n429' '{"error":{"code":"insufficient_quota"}}'
+      exit 0 ;;
+    *)
+      jq -nc --arg message "$TEST_OPENAI_KEY" '{error:{message:$message}}'
+      printf '%s' "$TEST_OPENAI_HTTP_STATUS"
+      exit 0 ;;
+  esac
+  if jq -e '.text.format.schema.properties.files' >/dev/null <<<"$payload"; then
+    filename=$(jq -r '.input[1].content | split("\n") | .[index("[FILE]") + 1]' <<<"$payload")
+    content=$(jq -nc --arg file "$filename" '{files:[{file:$file,analysis:"Improve timeout handling."}]}')
+  elif jq -e '.input[0].content | startswith("Translate the prose")' >/dev/null <<<"$payload"; then
+    content=$'Perbaiki penanganan timeout\nPertahankan perubahan setelah permintaan timeout terputus.'
+  elif jq -e '.text.format.strict' >/dev/null <<<"$payload"; then
+    if [[ "${TEST_OPENAI_INCOMPLETE:-0}" -eq 1 ]]; then
+      printf '%s\n200' '{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}'
+      exit 0
+    fi
+    content='{"type":"fix","summary":"improve timeout handling","bullets":["Preserve pending changes after interrupted timeout requests."]}'
+  else
+    content=$'fix: improve timeout handling\n\n- Preserve pending changes after interrupted timeout requests.'
+  fi
+  jq -nc --arg content "$content" '{status:"completed", usage:{total_tokens:21}, output:[
+    {type:"reasoning"}, {type:"message", role:"assistant", content:[{type:"output_text",text:$content}]}]}'
+  printf '200'
+  exit 0
+fi
 case "$url" in
   http://localhost:11434/api/tags)
     [[ "${TEST_PRIMARY_UNAVAILABLE:-0}" -eq 0 ]] || exit 7
@@ -1387,6 +1430,9 @@ pass 'Fallback endpoint resolves conservative capacity before analysis'
 PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --help > "$test_root/help.out"
 assert_contains "$(cat "$test_root/help.out")" MAX_PROMPT_CHARS 'Help documents the input budget'
 assert_contains "$(cat "$test_root/help.out")" '-id, --id' 'Help documents both Indonesian translation flags'
+for setting in MODEL_PROVIDER DEFAULT_OLLAMA_MODEL DEFAULT_OPENAI_MODEL OPENAI_API_KEY; do
+  assert_contains "$(cat "$test_root/help.out")" "$setting" 'Help documents provider settings'
+done
 for invalid_budget in invalid 16383 65537; do
   printf '\nMAX_PROMPT_CHARS="%s"\n' "$invalid_budget" >> "$test_root/git-ai.conf"
   if PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner > "$test_root/cli.out" 2> "$test_root/cli.err"; then
@@ -1624,6 +1670,101 @@ for specification in \
   if compgen -G "$TEST_REQUEST_DIR/scratch/*" >/dev/null; then fail 'Translation dry-run leaked temporary files'; fi
   pass "Translation CLI $flag/$fixture/$mode: $expected_requests translation requests and no Git mutations"
 done
+
+(
+  start_case
+  stage_source
+  stage_text unsafe.sh "$fake_key_marker OPENAI_SENSITIVE_DIFF"
+  cli_index_before=$(git hash-object "$GIT_INDEX_FILE")
+  cli_refs_before=$(git show-ref --head)
+  cli_objects_before=$(git cat-file --batch-all-objects --batch-check='%(objectname)' | git hash-object --stdin)
+
+  mkdir "$test_root/openai-config" "$test_root/openai-bin"
+  config="$test_root/openai-config/git-ai.conf"
+  dotenv="$test_root/openai-config/.env"
+  openai_cli="$test_root/openai-bin/git-ai"
+  ln -s "$test_root/git-ai.sh" "$openai_cli"
+  ln -s "$config" "$test_root/openai-bin/git-ai.conf"
+  cat > "$config" <<'CONFIG'
+MODEL_PROVIDER="openai"
+USE_STRUCTURED_OUTPUT="1"
+OLLAMA_NUM_PREDICT="unused-invalid-value"
+OLLAMA_PARALLELISM_HINT="4"
+CONFIG
+
+  fixture_key="fixture-""dotenv"
+  environment_key="fixture-""environment"
+  printf 'touch openai-dotenv-executed\r\nexport OPENAI_API_KEY="%s" # fixture\r\n' "$fixture_key" > "$dotenv"
+  unset OPENAI_API_KEY
+  export TEST_OPENAI_REQUEST_LOG="$test_root/openai-requests.jsonl"
+  export PATH="$test_root/fast-bin:$test_root/bin:$PATH"
+  options=(--dry-run --no-push --no-pull --no-stage --debug)
+  cli_stdout="$test_root/openai.out"
+  cli_stderr="$test_root/openai.err"
+  TEST_OPENAI_KEY="$fixture_key" "$openai_cli" "${options[@]}" --id > "$cli_stdout" 2> "$cli_stderr"
+  jq -se 'length == 3 and all(.[]; .model == "gpt-6-luna" and .store == false and .stream == false and .reasoning.effort == "none") and
+    (.[0] | .text.format.schema.properties.files and .max_output_tokens == 192) and
+    (.[1] | .text.format.schema.properties.summary and .max_output_tokens == 512) and
+    (.[2] | has("text") == false and (.input[1].content | fromjson | length) == 2)' \
+    "$TEST_OPENAI_REQUEST_LOG" >/dev/null || fail 'OpenAI analysis, generation, and translation request contracts'
+  assert_contains "$(<"$cli_stderr")" 'OpenAI analysis capacity: 1' 'OpenAI automatic capacity bypasses Ollama hints'
+  assert_contains "$(<"$cli_stdout")" 'fix: Perbaiki penanganan timeout' 'OpenAI translated preview preserves commit type'
+  assert_contains "$(<"$cli_stdout")" 'Token usage 63' 'OpenAI reports usage from all requests'
+  assert_absent "$(<"$TEST_OPENAI_REQUEST_LOG")" OPENAI_SENSITIVE_DIFF 'OpenAI safe mode screens every request'
+  assert_absent "$(cat "$cli_stdout" "$cli_stderr")" "$fixture_key" 'File credential stays out of logs'
+  [[ ! -e openai-dotenv-executed ]] || fail 'OpenAI credential file executed shell code'
+
+  : > "$TEST_OPENAI_REQUEST_LOG"
+  OPENAI_API_KEY="$environment_key" TEST_OPENAI_KEY="$environment_key" TEST_OPENAI_INCOMPLETE=1 \
+    "$openai_cli" "${options[@]}" --model=gpt-6-luna-override --no-file-analysis > "$cli_stdout" 2> "$cli_stderr"
+  jq -se 'length == 2 and all(.[]; .model == "gpt-6-luna-override") and
+    (.[0].text.format.strict == true) and (.[1] | has("text") == false)' "$TEST_OPENAI_REQUEST_LOG" >/dev/null ||
+    fail 'OpenAI model override and plain-text recovery after an incomplete response'
+  assert_contains "$(<"$cli_stdout")" 'fix: improve timeout handling' 'Plain OpenAI fallback message'
+  assert_absent "$(cat "$cli_stdout" "$cli_stderr")" "$environment_key" 'Environment credential stays out of logs'
+
+  : > "$TEST_OPENAI_REQUEST_LOG"
+  TEST_OPENAI_KEY="$fixture_key" TEST_OPENAI_RATE_LIMIT_ONCE=1 \
+    "$openai_cli" "${options[@]}" --no-file-analysis --no-structured > "$cli_stdout" 2> "$cli_stderr"
+  jq -se 'length == 2 and all(.[]; has("text") == false)' "$TEST_OPENAI_REQUEST_LOG" >/dev/null ||
+    fail 'OpenAI retries a transient rate limit and honors --no-structured'
+  assert_contains "$(<"$cli_stderr")" 'OpenAI rate limit reached' 'Transient rate limit is visible'
+  assert_contains "$(<"$cli_stdout")" 'fix: improve timeout handling' 'OpenAI preview succeeds after a transient rate limit'
+
+  for http_status in 401 403 404 429; do
+    : > "$TEST_OPENAI_REQUEST_LOG"
+    if TEST_OPENAI_KEY="$fixture_key" TEST_OPENAI_HTTP_STATUS="$http_status" \
+      "$openai_cli" "${options[@]}" --no-file-analysis > "$cli_stdout" 2> "$cli_stderr"; then
+      fail "OpenAI HTTP $http_status was accepted"
+    fi
+    assert_contains "$(<"$cli_stderr")" "HTTP $http_status" 'Terminal API error is visible'
+    assert_absent "$(cat "$cli_stdout" "$cli_stderr")" "$fixture_key" 'Raw API error is suppressed'
+    assert_equal "$(wc -l < "$TEST_OPENAI_REQUEST_LOG")" 1 'Terminal API error stops further generation requests'
+    assert_absent "$(<"$cli_stdout")" 'Commit message "' 'Terminal API error does not publish a preview'
+  done
+  : > "$TEST_OPENAI_REQUEST_LOG"
+  for invalid_setting in OPENAI_API_KEY OPENAI_MAX_OUTPUT_TOKENS MODEL_PROVIDER; do
+    case "$invalid_setting" in
+      OPENAI_API_KEY) printf 'OPENAI_API_KEY="bad value"\n' > "$dotenv" ;;
+      OPENAI_MAX_OUTPUT_TOKENS) printf '\nOPENAI_MAX_OUTPUT_TOKENS="0"\n' >> "$config" ;;
+      MODEL_PROVIDER) printf '\nMODEL_PROVIDER="unknown"\n' >> "$config" ;;
+    esac
+    if TEST_OPENAI_KEY="$fixture_key" "$openai_cli" "${options[@]}" > "$cli_stdout" 2> "$cli_stderr"; then
+      fail "OpenAI accepted invalid $invalid_setting"
+    fi
+    assert_contains "$(<"$cli_stderr")" "$invalid_setting" 'Invalid setting is reported'
+    assert_absent "$(<"$cli_stderr")" 'Staging changes' 'Invalid setting fails before staging'
+  done
+  [[ ! -s "$TEST_OPENAI_REQUEST_LOG" ]] || fail 'Invalid OpenAI configuration reached the network mock'
+  assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" 'OpenAI dry-run preserves index'
+  assert_equal "$(git show-ref --head)" "$cli_refs_before" 'OpenAI dry-run preserves refs'
+  assert_equal "$(git cat-file --batch-all-objects --batch-check='%(objectname)' | git hash-object --stdin)" "$cli_objects_before" 'OpenAI dry-run preserves objects'
+  [[ ! -e "$TEST_MUTATION_LOG" && ! -e .git/git-ai.lock ]] || fail 'OpenAI attempted Git mutation or leaked its lock'
+)
+pass 'OpenAI uses a literal config-adjacent credential and preserves safe mode, schema, translation, and token reporting'
+pass 'OpenAI prefers the environment credential and recovers with plain text using the supplied model ID'
+pass 'OpenAI retries a transient rate limit in plain-text mode'
+pass 'OpenAI rejects invalid settings before staging and stops on permanent API errors without Git mutations'
 
 assert_equal "$(git show-ref)" "$original_refs" 'Original refs preserved'
 assert_equal "$(git hash-object .git/index)" "$original_index" 'Original index preserved'

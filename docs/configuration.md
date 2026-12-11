@@ -8,22 +8,31 @@ The CLI looks for `git-ai.conf` next to the executable path used to invoke it. I
 
 File assignments override inherited values for the same variables. Bash fallbacks apply to unset or empty values where the script defines a fallback. Options such as `--model` and `--no-push` override the effective settings for one invocation. The tables show values shipped in [`git-ai.conf`](../git-ai.conf). In the absence of a config file or inherited values, the script enables structured final output and leaves both host settings empty before host resolution. It uses the same fallback values for the other listed settings.
 
-## Ollama and Commit Settings
+## Model Provider
+
+Set `MODEL_PROVIDER` to `ollama` or `openai` in `git-ai.conf`. The shipped value is `ollama`. `--model MODEL` overrides the selected provider's default for analysis, generation, and translation in one invocation. Ollama also uses the override for availability checks and model pulls.
 
 | Setting | Shipped value | Contract |
 | --- | --- | --- |
-| `DEFAULT_MODEL` | `gemma4:e4b` | Model used unless `--model` is supplied. |
-| `DEFAULT_OLLAMA_HOST` | `http://127.0.0.1:11434` | Primary endpoint. Empty value uses service discovery. |
-| `FALLBACK_OLLAMA_HOST` | See `git-ai.conf` | Secondary endpoint. Set to an empty string to disable fallback. |
+| `DEFAULT_OLLAMA_MODEL` | `gemma4:e4b` | Model used when `MODEL_PROVIDER=ollama`. |
+| `DEFAULT_OPENAI_MODEL` | `gpt-6-luna` | Model ID used when `MODEL_PROVIDER=openai`. |
 | `DEFAULT_DO_PUSH` | `1` | Push after committing. Set `0` to disable it. The script also recognizes `true`/`false`, `yes`/`no`, and `on`/`off` in all-lowercase or all-uppercase forms. |
-| `AI_TEMPERATURE` | `0.2` | Non-negative numeric request temperature. |
-| `AI_THINK` | `false` | Accepts `false`, `true`, `low`, `medium`, or `high`. The first two are sent as JSON booleans. |
-| `AI_NUM_PREDICT` | `512` | Non-negative output-token setting for final message generation, capped by `AI_MAX_NUM_PREDICT`. |
-| `AI_MAX_NUM_PREDICT` | `2048` | Positive upper bound for output tokens in final generation and file analysis. |
-| `USE_STRUCTURED_OUTPUT` | `0` | `1` requests JSON Schema for final generation. `0` uses plain text and is shipped for the default model. |
+| `USE_STRUCTURED_OUTPUT` | `0` | `1` requests JSON Schema for final generation. `0` uses plain text. |
 | `MAX_COMMIT_MESSAGE_LENGTH` | `65536` | Maximum total message length in characters. Must be at least `24`. |
 
-Unset or empty `AI_TEMPERATURE`, `AI_THINK`, `AI_NUM_PREDICT`, and `AI_MAX_NUM_PREDICT` can fall back to `OLLAMA_TEMPERATURE`, `OLLAMA_THINK`, `OLLAMA_NUM_PREDICT`, and `OLLAMA_MAX_NUM_PREDICT`, respectively, before the built-in values apply.
+## Ollama Settings
+
+| Setting | Shipped value | Contract |
+| --- | --- | --- |
+| `DEFAULT_OLLAMA_HOST` | `http://127.0.0.1:11434` | Primary endpoint. Empty value uses service discovery. |
+| `FALLBACK_OLLAMA_HOST` | See `git-ai.conf` | Secondary endpoint. Set to an empty string to disable fallback. |
+| `OLLAMA_TEMPERATURE` | `0.2` | Non-negative numeric request temperature. |
+| `OLLAMA_THINK` | `false` | Accepts `false`, `true`, `low`, `medium`, or `high`. The first two are sent as JSON booleans. |
+| `OLLAMA_NUM_PREDICT` | `512` | Non-negative output-token setting for generation and translation, capped by `OLLAMA_MAX_NUM_PREDICT`. |
+| `OLLAMA_MAX_NUM_PREDICT` | `2048` | Positive upper bound for output tokens in Ollama requests. |
+| `OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE` | `192` | Positive output-token limit for each file analysis, capped by `OLLAMA_MAX_NUM_PREDICT`. |
+
+When the corresponding new setting is unset or empty, the CLI accepts `DEFAULT_MODEL`, `AI_TEMPERATURE`, `AI_THINK`, `AI_NUM_PREDICT`, `AI_MAX_NUM_PREDICT`, and `FILE_ANALYSIS_NUM_PREDICT_PER_FILE` as Ollama compatibility aliases before applying the built-in fallbacks.
 
 ## Ollama Host Resolution
 
@@ -33,7 +42,19 @@ Unset or empty `AI_TEMPERATURE`, `AI_THINK`, `AI_NUM_PREDICT`, and `AI_MAX_NUM_P
 
 The CLI does not consult the caller's `OLLAMA_HOST` for primary endpoint selection. Host normalization defaults to HTTP, preserves explicit HTTPS, strips a trailing slash, and maps wildcard listeners `0.0.0.0` and `[::]` to `127.0.0.1`.
 
-A nonempty, distinct `FALLBACK_OLLAMA_HOST` is tried only when the primary `/api/tags` request fails. The endpoint selected by that check stays active for the rest of the run. A successful tags request with a missing model, a readiness error, or a generation error does not switch hosts. An automatic pull invokes `ollama pull` with `OLLAMA_HOST` set to the active endpoint. See [Data Sent to Ollama](../.github/SECURITY.md#data-sent-to-ollama).
+A nonempty, distinct `FALLBACK_OLLAMA_HOST` is tried only when the primary `/api/tags` request fails. The endpoint selected by that check stays active for the rest of the run. A successful tags request with a missing model, a readiness error, or a generation error does not switch hosts. An automatic pull invokes `ollama pull` with `OLLAMA_HOST` set to the active endpoint. See [Data Sent to Model Providers](../.github/SECURITY.md#data-sent-to-model-providers).
+
+## OpenAI Settings
+
+| Setting | Shipped value | Contract |
+| --- | --- | --- |
+| `OPENAI_REASONING_EFFORT` | `none` | Accepts `none`, `low`, `medium`, `high`, `xhigh`, or `max` for models that support the selected effort. `auto` uses the model's API default. |
+| `OPENAI_MAX_OUTPUT_TOKENS` | `512` | Output-token limit for generation and translation. Must be an integer of at least `16`. |
+| `OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS` | `192` | Output-token limit for each file analysis. Must be an integer of at least `16`. |
+
+Export `OPENAI_API_KEY` in the calling environment or set it in `.env` next to the actual `git-ai.conf` file. A nonempty environment value takes precedence. When installed through symlinks, the CLI uses the directory containing the configuration symlink's target. The `.env` reader accepts a literal `OPENAI_API_KEY` assignment with optional quotes, `export`, or an inline comment. It reads only that variable and evaluates no shell commands. Keep `.env` out of Git.
+
+OpenAI requests go to `https://api.openai.com/v1/responses`. Choosing OpenAI allows the CLI to send screened staged context to that service, including during dry-run. See [Data Sent to Model Providers](../.github/SECURITY.md#data-sent-to-model-providers).
 
 ## Context and Analysis Limits
 
@@ -46,7 +67,6 @@ A nonempty, distinct `FALLBACK_OLLAMA_HOST` is tried only when the primary `/api
 | `MAX_TOTAL_HUNKS_CHARS` | `3500` | Total character budget for fallback excerpts, including file labels. |
 | `FILE_ANALYSIS_LIMIT` | `6` | Non-negative maximum files analyzed during fallback, with [one file per directory group](commit-generation.md#per-file-analysis). `0` disables per-file requests. |
 | `FILE_ANALYSIS_BATCH_SIZE` | `1` | Positive compatibility setting. The CLI handles one file per worker regardless of this value. |
-| `FILE_ANALYSIS_NUM_PREDICT_PER_FILE` | `192` | Positive output-token limit for each file analysis request, capped by `AI_MAX_NUM_PREDICT`. |
 | `FILE_ANALYSIS_MAX_BLOB_BYTES` | `1048576` | Positive staged blob size limit for detailed context and per-file requests. |
 
 The prompt budget counts characters. It does not measure model tokens or change the model context window. See [Prompt Routing](commit-generation.md#prompt-routing) for how these limits interact.
@@ -59,6 +79,6 @@ The prompt budget counts characters. It does not measure model tokens or change 
 | `FILE_ANALYSIS_PARALLELISM` | `auto` | Positive limit for concurrent per-file AI workers, or `auto` for endpoint-aware detection. |
 | `OLLAMA_PARALLELISM_HINT` | Empty | Optional positive capacity hint, useful for remote or containerized endpoints. |
 
-AI capacity resolves after endpoint selection. In order, it uses a numeric `FILE_ANALYSIS_PARALLELISM`, `OLLAMA_PARALLELISM_HINT`, `OLLAMA_NUM_PARALLEL` from the local service lookup, `OLLAMA_NUM_PARALLEL` from the process environment for a local endpoint, then `1`. The CLI recognizes `localhost`, IPv4 loopback, and `[::1]` as local. A remote endpoint without an explicit setting or hint therefore uses one worker.
+AI capacity resolves after provider selection. A numeric `FILE_ANALYSIS_PARALLELISM` sets the limit for either provider. With `auto`, OpenAI uses `1`. Ollama checks `OLLAMA_PARALLELISM_HINT`, `OLLAMA_NUM_PARALLEL` from the local service lookup, and `OLLAMA_NUM_PARALLEL` from the process environment for a local endpoint, in that order, then falls back to `1`. The CLI recognizes `localhost`, IPv4 loopback, and `[::1]` as local.
 
 Both limits cap ready work. A capacity of four allows at most four simultaneous file analyses, with remaining files filling slots as workers finish. Capacity one runs AI requests in the foreground while the terminal renderer may run in the background. Final results preserve reference order even when workers complete out of order. See [Per-File Analysis](commit-generation.md#per-file-analysis).

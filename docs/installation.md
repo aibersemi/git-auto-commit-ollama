@@ -21,6 +21,10 @@ Install `make` and `sudo` to use the system symlink targets. The `ollama` CLI is
 
 The Ollama endpoint must be reachable from the machine running `git-ai`. For a local installation, start Ollama with `ollama serve` if it is not already running, then run `ollama pull gemma4:e4b` in another terminal to install the shipped default model. For a network endpoint, make the model available on that server and review both hosts in [Configuration](configuration.md#ollama-host-resolution).
 
+## Prepare OpenAI
+
+Set `MODEL_PROVIDER="openai"` in `git-ai.conf`, then supply an `OPENAI_API_KEY` with access to the configured model. With the shipped model setting, the CLI uses `gpt-6-luna`. See [OpenAI Settings](configuration.md#openai-settings) for credential locations and the request limits.
+
 ## Run from a Checkout
 
 ```bash

@@ -19,7 +19,7 @@ Thank you for contributing to `git-auto-commit-ollama`. These guidelines help ke
 
 Useful contributions include:
 
-- Bug fixes for staging, commits, pushes, repository locking, or Ollama integration.
+- Bug fixes for staging, commits, pushes, repository locking, or model provider integration.
 - Improvements to secret detection, safe mode, and sensitive-data handling.
 - Improvements to prompts, structured output, corrective retries, or subject validation.
 - Performance improvements for per-file analysis and diff context collection.
@@ -35,7 +35,7 @@ Discuss major changes in an issue before opening a pull request. Examples includ
 - Check existing issues and pull requests to avoid duplicate work.
 - Keep each change focused on one problem.
 - Follow the sensitive-data policy in [`SECURITY.md`](SECURITY.md).
-- Preserve compatibility with both local and trusted-network Ollama usage.
+- Preserve compatibility with local and trusted-network Ollama usage and the documented OpenAI credential and context controls.
 
 ## Code Standards
 
@@ -57,6 +57,8 @@ This project is a Bash CLI. Follow the existing style in `git-ai.sh`.
 Push and pull request CI runs basic checks. See [Continuous Integration](../docs/automation.md#continuous-integration) to run the regression suites on GitHub for behavior changes.
 
 Follow [Verification](../docs/verification.md) for local commands, regression coverage, workflow checks, and the isolated runtime smoke test. For documentation-only changes, follow [Documentation Verification](../docs/verification.md#documentation-verification). Report which checks ran and why any applicable checks were skipped.
+
+Use mock responses for provider regression suites. Keep live OpenAI smoke tests limited to synthetic staged changes in a temporary repository.
 
 ## Issue Guidelines
 

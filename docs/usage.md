@@ -6,7 +6,7 @@ Run `git-ai` in the Git working tree whose changes you want to commit. Use the a
 
 ## Staging and Commit Review
 
-The default staging mode runs `git add -A`, including additions, modifications, and deletions across the repository, subject to Git's ignore and staging rules. Use `--patch` to select hunks with `git add -p`, or `--no-stage` to reuse the existing index. `--no-stage` takes precedence over `--patch`. When there are working-tree changes but no staged changes, `--no-stage` reports an error. A clean repository or an empty index after interactive staging ends the run without a commit. Full runs check [Ollama readiness](configuration.md#ollama-host-resolution) before checking for changes.
+The default staging mode runs `git add -A`, including additions, modifications, and deletions across the repository, subject to Git's ignore and staging rules. Use `--patch` to select hunks with `git add -p`, or `--no-stage` to reuse the existing index. `--no-stage` takes precedence over `--patch`. When there are working-tree changes but no staged changes, `--no-stage` reports an error. A clean repository or an empty index after interactive staging ends the run without a commit. Full runs check provider requirements before staging, including Ollama readiness or OpenAI credential format. [Provider settings](configuration.md#model-provider)
 
 ```bash
 git-ai --no-stage --interactive --no-push
@@ -22,7 +22,7 @@ Use `git-ai --dry-run --no-pull` to preview a message or add `--id` for an Indon
 
 Dry-run preserves the original index contents, refs, working files, and stored Git objects. Git can refresh timestamps on existing objects or shared index files it reuses. Dry-run skips interactive commit review, commit hooks, commits, and pushes. The CLI removes its temporary directory on process exit, including after a scan or generation failure.
 
-Ollama preflight, model warm-up, and generation still run. Without `--no-pull`, a missing model can be pulled when the local `ollama` executable is available. The [Gitleaks policy](../.github/SECURITY.md#overrides) describes how dry-run handles findings and scan failures.
+Dry-run contacts the selected provider and can send eligible staged context. Ollama preflight and warm-up still run. Without `--no-pull`, Ollama can pull a missing model when the local executable is available. OpenAI generation uses the project's API quota. The [Gitleaks policy](../.github/SECURITY.md#overrides) describes how dry-run handles findings and scan failures.
 
 ## Push Behavior and Hooks
 
@@ -38,14 +38,14 @@ With push enabled, a branch with an upstream runs plain `git push`, which follow
 | --- | --- |
 | `-h`, `--help` | Show help and exit. |
 | `-v`, `--version` | Show the CLI version and exit. |
-| `-s`, `--status` | Run `git status` and exit before Ollama and scanner checks. |
+| `-s`, `--status` | Run `git status` and exit before provider and scanner checks. |
 | `-n`, `--no-push` | Skip pushing after a commit. |
-| `-m MODEL`, `--model MODEL`, `--model=MODEL` | Override the model for this invocation, including availability checks, pull, warm-up, analysis, generation, and translation. |
+| `-m MODEL`, `--model MODEL`, `--model=MODEL` | Override the selected provider's model for this invocation. |
 | `-p`, `--patch` | Stage interactively with `git add -p`. |
 | `-i`, `--interactive` | Review or edit the generated message before committing. |
 | `--no-stage` | Use existing staged changes. |
 | `-d`, `--dry-run` | Generate a preview using a temporary index and object database. |
-| `-id`, `--id` | Translate the validated subject summary and bullet text into Indonesian using Ollama. [Indonesian translation](commit-generation.md#indonesian-translation) |
+| `-id`, `--id` | Translate the validated subject summary and bullet text into Indonesian using the selected provider. [Indonesian translation](commit-generation.md#indonesian-translation) |
 | `--debug` | Print diagnostics. See [Debug Output](../.github/SECURITY.md#debug-output) for exposure limits. |
 | `--force-diff` | Override safe mode for diff transmission. See [Overrides](../.github/SECURITY.md#overrides). |
 | `-f`, `--force` | Skip the scan and override safe mode. See [Overrides](../.github/SECURITY.md#overrides). |
@@ -56,7 +56,7 @@ With push enabled, a branch with an upstream runs plain `git push`, which follow
 | `--file-analysis-parallelism N\|auto` | Set a positive worker limit or use [capacity detection](configuration.md#worker-capacity). |
 | `--non-ai-parallelism N\|auto` | Set a positive local worker limit or derive it from the logical CPU count. |
 | `--no-structured` | Use plain text for final commit-message generation. Per-file analysis still uses JSON Schema. |
-| `--no-pull` | Stop if the selected model is missing instead of running `ollama pull`. |
+| `--no-pull` | Stop when the selected Ollama model is missing. This flag controls Ollama's automatic model pull. |
 | `--no-banner` | Hide the startup banner. |
 | `--no-verify` | Pass `--no-verify` to `git commit`. |
 

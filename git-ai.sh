@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# git-ai.sh - Git AI Commit Assistant (Ollama)
+# git-ai.sh - Git AI Commit Assistant
 # ------------------------------------------------------
 # Summary:
-# - Auto-stage (optional) -> generate a commit message with Ollama -> commit -> push (optional)
+# - Auto-stage (optional) -> generate a commit message with Ollama or OpenAI -> commit -> push (optional)
 # - Message format: Conventional Commit subject with an optional bullet body
 # - Safe mode: hide detailed diffs when sensitive patterns are detected
 # - Optional per-file analysis (limited) for a more concise prompt
-# - Structured output (Ollama `format`/JSON Schema) for more consistent results
+# - Optional JSON Schema output for more consistent results
 #
 # Dependencies: git, curl, jq, flock, gitleaks
 #
@@ -70,20 +70,24 @@ MODEL_OVERRIDE=""
 # Per-file analysis tuning
 DO_FILE_ANALYSIS=1
 
-# Structured output (Ollama `format`)
 USE_STRUCTURED_OUTPUT="${USE_STRUCTURED_OUTPUT:-1}"
 
-# Minimal fallback when the config file is unavailable or its value is empty.
-DEFAULT_MODEL="${DEFAULT_MODEL:-gemma4:e4b}"
+# Provider defaults and compatibility aliases for Ollama settings.
+MODEL_PROVIDER="${MODEL_PROVIDER-ollama}"
+DEFAULT_OLLAMA_MODEL="${DEFAULT_OLLAMA_MODEL:-${DEFAULT_MODEL:-gemma4:e4b}}"
 DEFAULT_OLLAMA_HOST="${DEFAULT_OLLAMA_HOST:-}"
 FALLBACK_OLLAMA_HOST="${FALLBACK_OLLAMA_HOST:-}"
-AI_TEMPERATURE="${AI_TEMPERATURE:-${OLLAMA_TEMPERATURE:-0.2}}"
-AI_THINK="${AI_THINK:-${OLLAMA_THINK:-false}}"
-AI_NUM_PREDICT="${AI_NUM_PREDICT:-${OLLAMA_NUM_PREDICT:-512}}"
-AI_MAX_NUM_PREDICT="${AI_MAX_NUM_PREDICT:-${OLLAMA_MAX_NUM_PREDICT:-2048}}"
+OLLAMA_TEMPERATURE="${OLLAMA_TEMPERATURE:-${AI_TEMPERATURE:-0.2}}"
+OLLAMA_THINK="${OLLAMA_THINK:-${AI_THINK:-false}}"
+OLLAMA_NUM_PREDICT="${OLLAMA_NUM_PREDICT:-${AI_NUM_PREDICT:-512}}"
+OLLAMA_MAX_NUM_PREDICT="${OLLAMA_MAX_NUM_PREDICT:-${AI_MAX_NUM_PREDICT:-2048}}"
+OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE="${OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE:-${FILE_ANALYSIS_NUM_PREDICT_PER_FILE:-192}}"
+DEFAULT_OPENAI_MODEL="${DEFAULT_OPENAI_MODEL:-gpt-6-luna}"
+OPENAI_REASONING_EFFORT="${OPENAI_REASONING_EFFORT:-none}"
+OPENAI_MAX_OUTPUT_TOKENS="${OPENAI_MAX_OUTPUT_TOKENS:-512}"
+OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS="${OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS:-192}"
 FILE_ANALYSIS_LIMIT="${FILE_ANALYSIS_LIMIT:-6}"
 FILE_ANALYSIS_BATCH_SIZE="${FILE_ANALYSIS_BATCH_SIZE:-1}"
-FILE_ANALYSIS_NUM_PREDICT_PER_FILE="${FILE_ANALYSIS_NUM_PREDICT_PER_FILE:-192}"
 FILE_ANALYSIS_MAX_BLOB_BYTES="${FILE_ANALYSIS_MAX_BLOB_BYTES:-1048576}"
 FILE_ANALYSIS_PARALLELISM="${FILE_ANALYSIS_PARALLELISM:-auto}"
 FILE_ANALYSIS_MAX_DIFF_CHARS=3000
@@ -105,9 +109,12 @@ case "$DO_PUSH" in
   false|FALSE|no|NO|off|OFF|"") DO_PUSH=0 ;;
 esac
 
-# The effective model may be overridden for a single invocation with -m/--model.
-OLLAMA_MODEL="$DEFAULT_MODEL"
+PROVIDER_LABEL="Ollama"
+ACTIVE_MODEL="$DEFAULT_OLLAMA_MODEL"
+MODEL_SOURCE="DEFAULT_OLLAMA_MODEL"
+FILE_ANALYSIS_OUTPUT_TOKENS="$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE"
 OLLAMA_SERVICE_FILE="/etc/systemd/system/ollama.service"
+OPENAI_API_URL="https://api.openai.com/v1/responses"
 RESOLVED_NON_AI_PARALLELISM=""
 RESOLVED_NON_AI_PARALLELISM_SOURCE="pending"
 RESOLVED_FILE_ANALYSIS_PARALLELISM=""
@@ -182,6 +189,9 @@ resolve_runtime_parallelism() {
   if [[ "$FILE_ANALYSIS_PARALLELISM" != "auto" ]]; then
     RESOLVED_FILE_ANALYSIS_PARALLELISM="$FILE_ANALYSIS_PARALLELISM"
     RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE="configuration"
+  elif [[ "$MODEL_PROVIDER" == openai ]]; then
+    RESOLVED_FILE_ANALYSIS_PARALLELISM=1
+    RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE="OpenAI default"
   elif [[ "$OLLAMA_PARALLELISM_HINT" =~ ^[0-9]+$ && "$OLLAMA_PARALLELISM_HINT" -ge 1 ]]; then
     RESOLVED_FILE_ANALYSIS_PARALLELISM="$OLLAMA_PARALLELISM_HINT"
     RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE="OLLAMA_PARALLELISM_HINT"
@@ -249,12 +259,6 @@ resolve_ollama_base_url() {
   normalize_ollama_host_url ""
 }
 
-OLLAMA_BASE_URL="$(resolve_ollama_base_url)"
-
-# Derived URL (must come after the config)
-OLLAMA_API_URL="${OLLAMA_BASE_URL}/api/chat"
-OLLAMA_PS_URL="${OLLAMA_BASE_URL}/api/ps"
-
 # ===== Terminal output =====
 # Interactive status indicators require a terminal; NO_COLOR only disables colors.
 IS_TTY=0
@@ -317,13 +321,9 @@ debug_runtime_configuration() {
   config=$(cat <<EOF
 script=${BASH_SOURCE[0]}
 config=${SCRIPT_CONFIG_FILE}
-model=${OLLAMA_MODEL}
-model_source=$([[ -n "$MODEL_OVERRIDE" ]] && printf '%s' "command line" || printf '%s' "DEFAULT_MODEL")
-default_model=${DEFAULT_MODEL}
-model_override=${MODEL_OVERRIDE:-<empty>}
-ollama_base_url=${OLLAMA_BASE_URL}
-ollama_api_url=${OLLAMA_API_URL}
-fallback_ollama_host=${FALLBACK_OLLAMA_HOST:-<empty>}
+provider=${MODEL_PROVIDER}
+model=${ACTIVE_MODEL}
+model_source=${MODEL_SOURCE}
 max_prompt_chars=${MAX_PROMPT_CHARS}
 dry_run=${DRY_RUN}
 translate_indonesian=${TRANSLATE_INDONESIAN}
@@ -338,16 +338,20 @@ file_analysis_parallelism=${FILE_ANALYSIS_PARALLELISM}
 file_analysis_parallelism_resolved=${RESOLVED_FILE_ANALYSIS_PARALLELISM:-<pending>}
 file_analysis_parallelism_source=${RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE}
 file_analysis_max_blob_bytes=${FILE_ANALYSIS_MAX_BLOB_BYTES}
+file_analysis_output_tokens=${FILE_ANALYSIS_OUTPUT_TOKENS}
 non_ai_parallelism=${NON_AI_PARALLELISM}
 non_ai_parallelism_resolved=${RESOLVED_NON_AI_PARALLELISM:-<pending>}
 non_ai_parallelism_source=${RESOLVED_NON_AI_PARALLELISM_SOURCE}
-ollama_parallelism_hint=${OLLAMA_PARALLELISM_HINT:-<empty>}
-temperature=${AI_TEMPERATURE}
-think=${AI_THINK}
-num_predict=${AI_NUM_PREDICT:-<empty>}
-max_num_predict=${AI_MAX_NUM_PREDICT}
 EOF
 )
+  if [[ "$MODEL_PROVIDER" == ollama ]]; then
+    config+=$'\n'"endpoint=${OLLAMA_BASE_URL}"
+    config+=$'\n'"fallback_ollama_host=${FALLBACK_OLLAMA_HOST:-<empty>}"
+    config+=$'\n'"temperature=${OLLAMA_TEMPERATURE}, think=${OLLAMA_THINK}, num_predict=${OLLAMA_NUM_PREDICT}, max_num_predict=${OLLAMA_MAX_NUM_PREDICT}"
+  else
+    config+=$'\n'"endpoint=${OPENAI_API_URL}"
+    config+=$'\n'"reasoning_effort=${OPENAI_REASONING_EFFORT}, max_output_tokens=${OPENAI_MAX_OUTPUT_TOKENS}"
+  fi
   dbg_block "Runtime configuration" "$config"
 }
 
@@ -408,7 +412,7 @@ fetch_ollama_running_models() {
 is_ollama_model_loaded() {
   local running_models="$1"
 
-  jq -e --arg model "$OLLAMA_MODEL" \
+  jq -e --arg model "$ACTIVE_MODEL" \
     'any(.models[]?; .name == $model or .model == $model)' \
     >/dev/null <<<"$running_models"
 }
@@ -417,7 +421,7 @@ ping_ollama_model() {
   local payload response tmp_err err_txt status
   tmp_err=$(mktemp)
 
-  payload=$(jq -n --arg model "$OLLAMA_MODEL" '{model: $model, messages: [], stream: false}')
+  payload=$(jq -n --arg model "$ACTIVE_MODEL" '{model: $model, messages: [], stream: false}')
   dbg "Command: curl -sSf --connect-timeout 5 --max-time 300 -H 'Content-Type: application/json' -d '<payload>' ${OLLAMA_API_URL}"
   dbg_block "Ollama readiness payload" "$payload"
   if response=$(curl -sSf --connect-timeout 5 --max-time 300 \
@@ -446,35 +450,38 @@ warm_ollama_model() {
   local running_models
 
   if running_models=$(fetch_ollama_running_models) && is_ollama_model_loaded "$running_models"; then
-    dbg "Model ${OLLAMA_MODEL} is already loaded; checking readiness."
-    blocking_status_start "Checking readiness of model ${OLLAMA_MODEL}..."
+    dbg "Model ${ACTIVE_MODEL} is already loaded; checking readiness."
+    blocking_status_start "Checking readiness of model ${ACTIVE_MODEL}..."
     if ! ping_ollama_model; then
       blocking_status_stop
-      die "Model ${OLLAMA_MODEL} is already loaded, but the Ollama readiness ping failed."
+      die "Model ${ACTIVE_MODEL} is already loaded, but the Ollama readiness ping failed."
     fi
     blocking_status_stop
     return 0
   fi
 
-  dbg "Model ${OLLAMA_MODEL} is not loaded; starting warm-up."
-  blocking_status_start "Loading model ${OLLAMA_MODEL}..."
+  dbg "Model ${ACTIVE_MODEL} is not loaded; starting warm-up."
+  blocking_status_start "Loading model ${ACTIVE_MODEL}..."
   if ! ping_ollama_model; then
     blocking_status_stop
-    die "Failed to load and verify model ${OLLAMA_MODEL}."
+    die "Failed to load and verify model ${ACTIVE_MODEL}."
   fi
   blocking_status_stop
 }
 
-select_ollama_model() {
+select_provider_model() {
+  case "$MODEL_PROVIDER" in
+    ollama) ACTIVE_MODEL="$DEFAULT_OLLAMA_MODEL"; MODEL_SOURCE="DEFAULT_OLLAMA_MODEL" ;;
+    openai) ACTIVE_MODEL="$DEFAULT_OPENAI_MODEL"; MODEL_SOURCE="DEFAULT_OPENAI_MODEL"; PROVIDER_LABEL="OpenAI" ;;
+    *) die "MODEL_PROVIDER must be ollama or openai." ;;
+  esac
   if [[ -n "$MODEL_OVERRIDE" ]]; then
-    OLLAMA_MODEL="$MODEL_OVERRIDE"
-  else
-    OLLAMA_MODEL="$DEFAULT_MODEL"
+    ACTIVE_MODEL="$MODEL_OVERRIDE"
+    MODEL_SOURCE="-m/--model"
   fi
-}
-
-preselect_ollama_model_for_banner() {
-  select_ollama_model
+  if [[ "$ACTIVE_MODEL" == -* || "$ACTIVE_MODEL" == *[[:space:][:cntrl:]]* ]]; then
+    die "${MODEL_SOURCE} must specify a model ID without whitespace or control characters."
+  fi
 }
 
 # ===== UI / Animation Utilities =====
@@ -798,9 +805,8 @@ show_banner() {
   local repo branch
   repo=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "?")
   branch=$(git branch --show-current 2>/dev/null || echo "?")
-  local model_label="${OLLAMA_MODEL:-$DEFAULT_MODEL}"
   echo -e "${BOLD}git-ai v${VERSION}${NC} — AI Commit Assistant 🤖" >&2
-  echo -e "  Model: ${CYAN}${model_label}${NC}" >&2
+  echo -e "  Model: ${CYAN}${ACTIVE_MODEL}${NC} (${PROVIDER_LABEL})" >&2
   echo -e "  Repo:  ${MAGENTA}${repo}${NC} (${branch})" >&2
 }
 
@@ -822,7 +828,7 @@ show_help() {
   cat <<HELP
 Usage: git-ai.sh [OPTIONS]
 
-Auto-stage → AI commit message (Ollama) → commit → push.
+Auto-stage → AI commit message (Ollama or OpenAI) → commit → push.
 Generation stops after 3 invalid responses or 10 attempts; failure never commits or pushes.
 Gitleaks is required for commit blocking; the built-in matcher protects AI context.
 Output commit message:
@@ -834,13 +840,13 @@ Options:
   -v, --version               Show version
   -s, --status                Show Git status only
   -n, --no-push               Commit without pushing
-  -m, --model MODEL           Temporarily use an Ollama model for this invocation
+  -m, --model MODEL           Temporarily override the active provider's model
   -p, --patch                 Interactive staging (git add -p)
   -i, --interactive           Show the commit message and ask for confirmation before committing
       --no-stage              Do not stage changes automatically
   -d, --dry-run               Preview using a temporary index and object database
   -id, --id                   Translate the validated commit message into Indonesian
-      --debug                 Show full commands, Git context, prompts, HTTP responses, and validation details
+      --debug                 Show commands, Git context, request diagnostics, and validation details
       --force-diff            Send the diff to AI even when sensitive patterns are detected
   -f, --force                 Skip secret scanning and allow sensitive diff context to reach AI (high risk)
   -a, --allow-secret-commit   Allow committing when the scanner finds a potential secret
@@ -853,7 +859,7 @@ Options:
       --non-ai-parallelism N|auto
                               Parallel capacity for independent local work (default: ${NON_AI_PARALLELISM})
       --no-structured         Disable structured output (fall back to plain text)
-      --no-pull               Do not auto-pull a missing model
+      --no-pull               Do not auto-pull a missing Ollama model
       --no-banner             Do not show the initial banner
       --no-verify             Commit without running Git hooks (git commit --no-verify)
 
@@ -861,22 +867,29 @@ Config:
   ${SCRIPT_CONFIG_FILE}
 
 Config variables:
-  DEFAULT_MODEL               Ollama model used when -m/--model is not specified
+  MODEL_PROVIDER              ollama or openai (default: ollama)
+  DEFAULT_OLLAMA_MODEL        Default Ollama model (fallback: gemma4:e4b)
+  DEFAULT_OPENAI_MODEL        Default OpenAI model (fallback: gpt-6-luna)
   DEFAULT_DO_PUSH             Default push after a commit (0/1, default 1)
-  USE_STRUCTURED_OUTPUT       Use Ollama JSON Schema output (0/1, default 1)
+  USE_STRUCTURED_OUTPUT       Use JSON Schema for commit generation (0/1)
+  OPENAI_API_KEY              OpenAI key from the environment or adjacent .env
+  OPENAI_REASONING_EFFORT      auto, none, low, medium, high, xhigh, or max (default: none)
+  OPENAI_MAX_OUTPUT_TOKENS     Generation and translation limit (default: 512)
+  OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS
+                              Per-file analysis limit (default: 192)
   DEFAULT_OLLAMA_HOST         Primary Ollama host (empty = read service)
   FALLBACK_OLLAMA_HOST        Backup host when the primary host is unavailable
-  AI_TEMPERATURE              Default ${AI_TEMPERATURE}
-  AI_THINK                    Default false (options: false|true|low|medium|high)
-  AI_NUM_PREDICT              Output tokens per request (max: ${AI_MAX_NUM_PREDICT})
-  AI_MAX_NUM_PREDICT          Maximum num_predict value
+  OLLAMA_TEMPERATURE          Default ${OLLAMA_TEMPERATURE}
+  OLLAMA_THINK                Default false (options: false|true|low|medium|high)
+  OLLAMA_NUM_PREDICT          Output tokens per request (max: ${OLLAMA_MAX_NUM_PREDICT})
+  OLLAMA_MAX_NUM_PREDICT      Maximum Ollama num_predict value
   FILE_ANALYSIS_LIMIT         Maximum files for per-file analysis, one per directory group
   FILE_ANALYSIS_BATCH_SIZE    Compatibility limit; effective request size is always 1 (default: ${FILE_ANALYSIS_BATCH_SIZE})
-  FILE_ANALYSIS_NUM_PREDICT_PER_FILE
-                              Output tokens per file analysis (default: ${FILE_ANALYSIS_NUM_PREDICT_PER_FILE})
+  OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE
+                              Ollama per-file analysis limit (default: ${OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE})
   FILE_ANALYSIS_MAX_BLOB_BYTES
                               Maximum staged blob size for commit references and file analysis (default: ${FILE_ANALYSIS_MAX_BLOB_BYTES})
-  FILE_ANALYSIS_PARALLELISM   Parallel file-analysis capacity; auto detects local Ollama (default: ${FILE_ANALYSIS_PARALLELISM})
+  FILE_ANALYSIS_PARALLELISM   Parallel file analysis; auto detects local Ollama or uses 1 for OpenAI
   NON_AI_PARALLELISM          Parallel capacity for independent local work (default: ${NON_AI_PARALLELISM})
   OLLAMA_PARALLELISM_HINT     Optional positive-integer capacity hint for remote Ollama
   MAX_FILES_LIST              Maximum number of files in the Git name/status context
@@ -900,7 +913,6 @@ set_model_override() {
   [[ "$model" != *[[:space:]]* ]] || die "-m/--model does not allow whitespace in the model name"
 
   MODEL_OVERRIDE="$model"
-  select_ollama_model
 }
 
 parse_args() {
@@ -1006,9 +1018,6 @@ check_deps() {
   if [[ ! "$FILE_ANALYSIS_LIMIT" =~ ^[0-9]+$ ]] || [[ "$FILE_ANALYSIS_LIMIT" -lt 0 ]]; then
     die "FILE_ANALYSIS_LIMIT must be a non-negative number."
   fi
-  if [[ ! "$FILE_ANALYSIS_NUM_PREDICT_PER_FILE" =~ ^[0-9]+$ ]] || [[ "$FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -lt 1 ]]; then
-    die "FILE_ANALYSIS_NUM_PREDICT_PER_FILE must be a number >= 1."
-  fi
   if [[ ! "$FILE_ANALYSIS_BATCH_SIZE" =~ ^[0-9]+$ ]] || [[ "$FILE_ANALYSIS_BATCH_SIZE" -lt 1 ]]; then
     die "FILE_ANALYSIS_BATCH_SIZE must be a number >= 1."
   fi
@@ -1023,30 +1032,6 @@ check_deps() {
       && { [[ ! "$NON_AI_PARALLELISM" =~ ^[0-9]+$ ]] || [[ "$NON_AI_PARALLELISM" -lt 1 ]]; }; then
     die "NON_AI_PARALLELISM must be auto or a number >= 1."
   fi
-  if [[ -n "$OLLAMA_PARALLELISM_HINT" ]] \
-      && { [[ ! "$OLLAMA_PARALLELISM_HINT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_PARALLELISM_HINT" -lt 1 ]]; }; then
-    die "OLLAMA_PARALLELISM_HINT must be empty or a number >= 1."
-  fi
-  if [[ -n "$AI_NUM_PREDICT" ]] && [[ ! "$AI_NUM_PREDICT" =~ ^[0-9]+$ ]]; then
-    die "AI_NUM_PREDICT must be a number."
-  fi
-  if [[ ! "$AI_MAX_NUM_PREDICT" =~ ^[0-9]+$ ]] || [[ "$AI_MAX_NUM_PREDICT" -lt 1 ]]; then
-    die "AI_MAX_NUM_PREDICT must be a number >= 1."
-  fi
-  if [[ -n "$AI_NUM_PREDICT" && "$AI_NUM_PREDICT" -gt "$AI_MAX_NUM_PREDICT" ]]; then
-    warn "AI_NUM_PREDICT exceeds ${AI_MAX_NUM_PREDICT}; using the maximum."
-    AI_NUM_PREDICT="$AI_MAX_NUM_PREDICT"
-  fi
-  if [[ "$FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -gt "$AI_MAX_NUM_PREDICT" ]]; then
-    warn "FILE_ANALYSIS_NUM_PREDICT_PER_FILE exceeds ${AI_MAX_NUM_PREDICT}; using the maximum."
-    FILE_ANALYSIS_NUM_PREDICT_PER_FILE="$AI_MAX_NUM_PREDICT"
-  fi
-  if [[ ! "$AI_TEMPERATURE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    die "AI_TEMPERATURE must be a number (for example, 0.2)."
-  fi
-  if [[ ! "$AI_THINK" =~ ^(false|true|low|medium|high)$ ]]; then
-    die "AI_THINK must be one of: false, true, low, medium, high."
-  fi
   if [[ ! "$MAX_COMMIT_MESSAGE_LENGTH" =~ ^[0-9]+$ ]] || [[ "$MAX_COMMIT_MESSAGE_LENGTH" -lt 24 ]]; then
     die "MAX_COMMIT_MESSAGE_LENGTH must be a number >= 24."
   fi
@@ -1054,8 +1039,41 @@ check_deps() {
       || [[ "$MAX_PROMPT_CHARS" -lt 16384 || "$MAX_PROMPT_CHARS" -gt 65536 ]]; then
     die "MAX_PROMPT_CHARS must be a number between 16384 and 65536."
   fi
+}
+
+check_ollama() {
+  if [[ -n "$OLLAMA_PARALLELISM_HINT" ]] \
+      && { [[ ! "$OLLAMA_PARALLELISM_HINT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_PARALLELISM_HINT" -lt 1 ]]; }; then
+    die "OLLAMA_PARALLELISM_HINT must be empty or a number >= 1."
+  fi
+  if [[ ! "$OLLAMA_NUM_PREDICT" =~ ^[0-9]+$ ]]; then
+    die "OLLAMA_NUM_PREDICT must be a number."
+  fi
+  if [[ ! "$OLLAMA_MAX_NUM_PREDICT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_MAX_NUM_PREDICT" -lt 1 ]]; then
+    die "OLLAMA_MAX_NUM_PREDICT must be a number >= 1."
+  fi
+  if [[ "$OLLAMA_NUM_PREDICT" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
+    warn "OLLAMA_NUM_PREDICT exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
+    OLLAMA_NUM_PREDICT="$OLLAMA_MAX_NUM_PREDICT"
+  fi
+  if [[ ! "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -lt 1 ]]; then
+    die "OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE must be a number >= 1."
+  fi
+  if [[ "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
+    warn "OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
+    OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE="$OLLAMA_MAX_NUM_PREDICT"
+  fi
+  FILE_ANALYSIS_OUTPUT_TOKENS="$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE"
+  if [[ ! "$OLLAMA_TEMPERATURE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    die "OLLAMA_TEMPERATURE must be a number (for example, 0.2)."
+  fi
+  if [[ ! "$OLLAMA_THINK" =~ ^(false|true|low|medium|high)$ ]]; then
+    die "OLLAMA_THINK must be one of: false, true, low, medium, high."
+  fi
 
   local tags_json primary_url fallback_url
+  OLLAMA_BASE_URL=$(resolve_ollama_base_url)
+  refresh_ollama_urls
   primary_url="$OLLAMA_BASE_URL"
 
   spinner_start "Contacting Ollama at ${primary_url}..."
@@ -1080,33 +1098,73 @@ check_deps() {
     fi
   fi
   step_info "Active Ollama host: ${OLLAMA_BASE_URL}"
-  resolve_runtime_parallelism
 
   local available_models
   available_models=$(jq -r '.models[].name' <<<"$tags_json" 2>/dev/null | sed '/^$/d' || true)
 
-  select_ollama_model
-  if [[ -n "$MODEL_OVERRIDE" ]]; then
-    step_info "Model from -m/--model: ${OLLAMA_MODEL}"
-  else
-    step_info "Model from DEFAULT_MODEL: ${OLLAMA_MODEL}"
-  fi
-
-  if ! printf '%s\n' "$available_models" | grep -Fxq -- "$OLLAMA_MODEL"; then
-    warn "Selected model '$OLLAMA_MODEL' was not found."
+  if ! printf '%s\n' "$available_models" | grep -Fxq -- "$ACTIVE_MODEL"; then
+    warn "Selected model '$ACTIVE_MODEL' was not found."
 
     if [[ "$NO_PULL" -eq 1 ]]; then
-      die "Model '$OLLAMA_MODEL' is not on the server and --no-pull is enabled. Pull it first: ollama pull $OLLAMA_MODEL"
+      die "Model '$ACTIVE_MODEL' is not on the server and --no-pull is enabled. Pull it first: ollama pull $ACTIVE_MODEL"
     fi
     if command -v ollama >/dev/null 2>&1; then
-      warn "Pulling selected model: $OLLAMA_MODEL..."
-      dbg "Command: OLLAMA_HOST=${OLLAMA_BASE_URL} ollama pull ${OLLAMA_MODEL}"
-      OLLAMA_HOST="$OLLAMA_BASE_URL" ollama pull "$OLLAMA_MODEL"
+      warn "Pulling selected model: $ACTIVE_MODEL..."
+      dbg "Command: OLLAMA_HOST=${OLLAMA_BASE_URL} ollama pull ${ACTIVE_MODEL}"
+      OLLAMA_HOST="$OLLAMA_BASE_URL" ollama pull "$ACTIVE_MODEL"
     else
-      die "Model '$OLLAMA_MODEL' is not on the server and the 'ollama' CLI was not found to pull it."
+      die "Model '$ACTIVE_MODEL' is not on the server and the 'ollama' CLI was not found to pull it."
     fi
   fi
   warm_ollama_model
+}
+
+read_openai_key_file() {
+  local file="$1" line value key=""
+  local assignment='^[[:blank:]]*(export[[:blank:]]+)?OPENAI_API_KEY[[:blank:]]*=[[:blank:]]*(.*)$'
+  local double_quoted='^"([^"]*)"[[:blank:]]*(#.*)?$'
+  local single_quoted="^'([^']*)'[[:blank:]]*(#.*)?$"
+  local unquoted='^([^[:blank:]#]+)[[:blank:]]*(#.*)?$'
+
+  [[ -f "$file" && -r "$file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    [[ "$line" =~ $assignment ]] || continue
+    value=${BASH_REMATCH[2]}
+    if [[ "$value" =~ $double_quoted || "$value" =~ $single_quoted || "$value" =~ $unquoted ]]; then
+      key=${BASH_REMATCH[1]}
+    else
+      key=""
+    fi
+  done < "$file"
+  printf '%s' "$key"
+}
+
+check_openai() {
+  if [[ ! "$OPENAI_REASONING_EFFORT" =~ ^(auto|none|low|medium|high|xhigh|max)$ ]]; then
+    die "OPENAI_REASONING_EFFORT must be one of: auto, none, low, medium, high, xhigh, max."
+  fi
+  local setting
+  for setting in OPENAI_MAX_OUTPUT_TOKENS OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS; do
+    if [[ ! "${!setting}" =~ ^(1[6-9]|[2-9][0-9]|[1-9][0-9]{2,})$ ]]; then
+      die "$setting must be an integer >= 16."
+    fi
+  done
+  FILE_ANALYSIS_OUTPUT_TOKENS="$OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS"
+
+  OPENAI_API_TOKEN="${OPENAI_API_KEY:-}"
+  export -n OPENAI_API_KEY OPENAI_API_TOKEN
+  if [[ -z "$OPENAI_API_TOKEN" ]]; then
+    local config_path="$SCRIPT_CONFIG_FILE" resolved_path
+    if [[ -L "$config_path" ]]; then
+      resolved_path=$(readlink -f -- "$config_path") || die "Cannot resolve the OpenAI credential directory."
+      config_path="$resolved_path"
+    fi
+    OPENAI_API_TOKEN=$(read_openai_key_file "${config_path%/*}/.env") || OPENAI_API_TOKEN=""
+  fi
+  if [[ ! "$OPENAI_API_TOKEN" =~ ^[a-zA-Z0-9._~+/=-]+$ ]]; then
+    die "Set a valid OPENAI_API_KEY in the environment or in .env next to git-ai.conf."
+  fi
 }
 
 has_any_changes() {
@@ -2431,8 +2489,8 @@ run_file_analysis_batch() {
   schema=$(build_file_analysis_batch_schema)
   prompt=$(build_file_analysis_batch_prompt "$start" "$count")
 
-  if ! content=$(ollama_chat "$SYSTEM_PROMPT_FILE_ANALYSIS_BATCH" "$prompt" "$schema" \
-    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$FILE_ANALYSIS_NUM_PREDICT_PER_FILE"); then
+  if ! content=$(ai_chat "$SYSTEM_PROMPT_FILE_ANALYSIS_BATCH" "$prompt" "$schema" \
+    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$FILE_ANALYSIS_OUTPUT_TOKENS"); then
     dbg "Analysis batch ${batch_no} failed [analysis.request_failed]; using local summaries."
   elif ! json=$(printf '%s' "$content" | jq -e . 2>/dev/null); then
     dbg "Analysis batch ${batch_no} failed [analysis.invalid_json]; using local summaries."
@@ -2615,7 +2673,7 @@ analyze_files_individually() {
   local status_msg
   ensure_ai_progress_started
   status_msg=$(ai_progress_status_text "AI file analysis" 0 "$analysis_total" 1)
-  step_info "Ollama analysis capacity: ${parallelism_capacity} (${RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE}); using up to ${parallelism} worker(s)."
+  step_info "${PROVIDER_LABEL} analysis capacity: ${parallelism_capacity} (${RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE}); using up to ${parallelism} worker(s)."
   live_status_start "$status_msg" "Sending ${analysis_total} file(s) to AI (one request per file, up to ${FILE_ANALYSIS_TIMEOUT_SECONDS}s per request, effective parallelism ${parallelism})..."
 
   local running=0
@@ -3155,9 +3213,9 @@ cap_num_predict() {
   local num_predict="$1"
 
   [[ -z "$num_predict" ]] && { printf '%s' "$num_predict"; return 0; }
-  if [[ "$num_predict" =~ ^[0-9]+$ && "$AI_MAX_NUM_PREDICT" =~ ^[0-9]+$ && "$num_predict" -gt "$AI_MAX_NUM_PREDICT" ]]; then
-    dbg "num_predict ${num_predict} exceeds ${AI_MAX_NUM_PREDICT}; using the maximum."
-    num_predict="$AI_MAX_NUM_PREDICT"
+  if [[ "$num_predict" =~ ^[0-9]+$ && "$OLLAMA_MAX_NUM_PREDICT" =~ ^[0-9]+$ && "$num_predict" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
+    dbg "num_predict ${num_predict} exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
+    num_predict="$OLLAMA_MAX_NUM_PREDICT"
   fi
 
   printf '%s' "$num_predict"
@@ -3168,7 +3226,7 @@ ollama_chat() {
   local user_prompt="$2"
   local format_json_schema="${3:-}"   # empty = non-structured
   local max_time="${4:-120}"          # timeout curl (default 120s)
-  local num_predict_override="${5:-}" # empty = use AI_NUM_PREDICT
+  local num_predict_override="${5:-}" # empty = use OLLAMA_NUM_PREDICT
 
   if ! prompt_fits_context "$system_prompt" "$user_prompt"; then
     step_info "Ollama input exceeds MAX_PROMPT_CHARS (${MAX_PROMPT_CHARS}); request not sent."
@@ -3176,11 +3234,11 @@ ollama_chat() {
   fi
 
   local options num_predict
-  num_predict="$AI_NUM_PREDICT"
+  num_predict="$OLLAMA_NUM_PREDICT"
   [[ -n "$num_predict_override" ]] && num_predict="$num_predict_override"
   num_predict=$(cap_num_predict "$num_predict")
 
-  options=$(jq -n --argjson temperature "$AI_TEMPERATURE" '{temperature:$temperature}')
+  options=$(jq -n --argjson temperature "$OLLAMA_TEMPERATURE" '{temperature:$temperature}')
   if [[ -n "$num_predict" ]]; then
     options=$(jq -c --argjson n "$num_predict" '. + {num_predict:$n}' <<<"$options")
   fi
@@ -3191,7 +3249,7 @@ ollama_chat() {
     split("\u0000") | [{role: "system", content: .[0]}, {role: "user", content: .[1]}]')
   if [[ -n "$format_json_schema" ]]; then
     payload=$(printf '%s' "$messages" | jq -c \
-      --arg model "$OLLAMA_MODEL" \
+      --arg model "$ACTIVE_MODEL" \
       --argjson opts "$options" \
       --argjson fmt "$format_json_schema" \
       '{
@@ -3203,7 +3261,7 @@ ollama_chat() {
       }')
   else
     payload=$(printf '%s' "$messages" | jq -c \
-      --arg model "$OLLAMA_MODEL" \
+      --arg model "$ACTIVE_MODEL" \
       --argjson opts "$options" \
       '{
         model: $model,
@@ -3215,14 +3273,14 @@ ollama_chat() {
 
   # Send the think control to Ollama, defaulting to no thinking.
   payload=$(jq -c \
-    --arg think "$AI_THINK" \
+    --arg think "$OLLAMA_THINK" \
     '. + {think: (if $think == "true" then true elif $think == "false" then false else $think end)}' \
     <<<"$payload")
 
   local request_mode="plain-text"
   [[ -n "$format_json_schema" ]] && request_mode="structured"
   dbg "Ollama request mode: ${request_mode}; timeout: ${max_time}s"
-  dbg "Ollama model: ${OLLAMA_MODEL}"
+  dbg "Ollama model: ${ACTIVE_MODEL}"
   dbg "Ollama options: $(jq -c '.options' <<<"$payload" 2>/dev/null || printf '{}')"
   dbg "Payload size: ${#payload} chars"
   dbg_block "Ollama system prompt" "$system_prompt"
@@ -3272,6 +3330,95 @@ _ollama_chat_blocking() {
     return 1
   fi
   printf '%s' "$text"
+}
+
+openai_chat() {
+  local system_prompt="$1" user_prompt="$2" schema="${3:-}"
+  local max_time="${4:-120}" max_tokens="${5:-$OPENAI_MAX_OUTPUT_TOKENS}"
+  local payload response http_code error_code text tokens
+
+  if ! prompt_fits_context "$system_prompt" "$user_prompt"; then
+    step_info "OpenAI input exceeds MAX_PROMPT_CHARS (${MAX_PROMPT_CHARS}); request not sent."
+    return 1
+  fi
+
+  # Stream prompts through jq so long Unicode diffs stay out of argument lists.
+  if ! payload=$(printf '%s\0%s' "$system_prompt" "$user_prompt" | jq -Rsc \
+    --arg model "$ACTIVE_MODEL" --arg effort "$OPENAI_REASONING_EFFORT" \
+    --argjson max_tokens "$max_tokens" --argjson schema "${schema:-null}" '
+      split("\u0000") | {
+        model: $model,
+        input: [{role: "system", content: .[0]}, {role: "user", content: .[1]}],
+        max_output_tokens: $max_tokens,
+        stream: false,
+        store: false
+      }
+      | if $effort == "auto" then . else .reasoning = {effort: $effort} end
+      | if $schema == null then . else
+          .text.format = {type: "json_schema", name: "git_ai_output", strict: true, schema: $schema}
+        end'); then
+    return 1
+  fi
+
+  dbg "OpenAI request: model=${ACTIVE_MODEL}; output limit=${max_tokens}; timeout=${max_time}s; payload size=${#payload} chars"
+  # Supply the bearer header through a private descriptor. Ignore user curl configuration.
+  if ! response=$(curl --disable --silent --show-error --connect-timeout 5 --max-time "$max_time" \
+    --config <(printf 'header = "Authorization: Bearer %s"\n' "$OPENAI_API_TOKEN") \
+    -H 'Content-Type: application/json' --data-binary @- --write-out $'\n%{http_code}' \
+    "$OPENAI_API_URL" <<<"$payload" 2>/dev/null); then
+    warn "OpenAI request failed to connect or complete."
+    return 1
+  fi
+  http_code=${response##*$'\n'}
+  response=${response%$'\n'*}
+  dbg "OpenAI HTTP status: ${http_code}; response bytes: ${#response}"
+
+  # Keep raw server errors out of diagnostics because they may echo credentials or inputs.
+  case "$http_code" in
+    2[0-9][0-9]) ;;
+    401) err "OpenAI rejected OPENAI_API_KEY (HTTP 401)."; return 2 ;;
+    403) err "OpenAI denied access to the request (HTTP 403). Check project and model permissions."; return 2 ;;
+    404) err "OpenAI model '${ACTIVE_MODEL}' is unavailable (HTTP 404). Check the model ID and project access."; return 2 ;;
+    429)
+      error_code=$(jq -r '.error.code // .error.type // empty' <<<"$response" 2>/dev/null) || error_code=""
+      case "$error_code" in
+        insufficient_quota|billing_hard_limit_reached)
+          err "OpenAI quota is unavailable (HTTP 429). Check project usage and billing."
+          return 2 ;;
+        *) warn "OpenAI rate limit reached (HTTP 429)."; return 1 ;;
+      esac ;;
+    [1-5][0-9][0-9]) warn "OpenAI request failed (HTTP ${http_code})."; return 1 ;;
+    *) warn "OpenAI request returned an invalid HTTP status."; return 1 ;;
+  esac
+
+  if [[ -f "${TOKEN_LOG_FILE:-}" ]] && tokens=$(jq -er '
+    .usage.total_tokens | select(type == "number" and . >= 0 and floor == .)
+  ' <<<"$response" 2>/dev/null); then
+    printf '%s\n' "$tokens" >> "$TOKEN_LOG_FILE"
+  fi
+
+  if ! text=$(jq -er '
+    select(.status == "completed") |
+    [.output[]? | select(.type == "message" and .role == "assistant") | .content[]? |
+      select(.type == "output_text" and (.text | type == "string")) | .text] |
+    join("") | select(test("\\S"))
+  ' <<<"$response" 2>/dev/null); then
+    warn "OpenAI did not return a complete text response."
+    return 1
+  fi
+  printf '%s' "$text"
+}
+
+ai_chat() {
+  case "$MODEL_PROVIDER" in
+    ollama) ollama_chat "$@" ;;
+    openai) openai_chat "$@" ;;
+  esac
+}
+
+check_ai_request_status() {
+  # OpenAI returns 2 for permanent authentication, model access, and quota failures.
+  [[ "$1" -ne 2 ]] || die "OpenAI request failed. No commit or push was performed."
 }
 
 is_allowed_commit_type() {
@@ -3648,7 +3795,7 @@ EOF
 
   for attempt in 1 2; do
     ai_progress_status_start "Translating commit message into Indonesian"
-    if content=$(ollama_chat "$system_prompt" "$user_prompt"); then
+    if content=$(ai_chat "$system_prompt" "$user_prompt"); then
       blocking_status_stop
       if translated=$(parse_commit_response compose_commit_translation "$type" "$content" "${source_lines[@]}"); then
         printf '%s' "$translated"
@@ -3656,8 +3803,9 @@ EOF
       fi
       step_info "Translation rejected: $translated"
     else
+      check_ai_request_status "$?"
       blocking_status_stop
-      step_info "Translation unavailable: the Ollama request failed or returned invalid or empty content."
+      step_info "Translation unavailable: the ${PROVIDER_LABEL} request failed or returned invalid or empty content."
     fi
     if [[ "$attempt" -eq 1 ]]; then
       step_info "Retrying commit message translation (2/2)..."
@@ -3724,13 +3872,9 @@ generate_commit_message() {
       schema=$(build_commit_schema)
       ai_progress_status_start "AI commit message (structured)"
 
-      if ! content=$(ollama_chat "$system_prompt" "$user_prompt" "$schema"); then
-        blocking_status_stop
-        dbg "Structured output failed (request/parse). Falling back to plain text."
-      else
+      if content=$(ai_chat "$system_prompt" "$user_prompt" "$schema"); then
         blocking_status_stop
 
-        # Ollama returns JSON as a string in message.content.
         if json=$(printf '%s' "$content" | jq -e . 2>/dev/null); then
           if commit_msg=$(parse_commit_response compose_commit_from_json "$json"); then
             if quality_issue=$(commit_message_quality_issue "$commit_msg"); then
@@ -3765,6 +3909,10 @@ generate_commit_message() {
         invalid_responses=$((invalid_responses + 1))
         report_commit_rejection "[format.structured_invalid] ${format_issue} Trying plain text when the validation budget permits." "$invalid_responses" "$validation_limit"
         user_prompt=$(build_quality_retry_prompt "$base_user_prompt" "$content" "$format_issue")
+      else
+        check_ai_request_status "$?"
+        blocking_status_stop
+        dbg "Structured output failed (request/parse). Falling back to plain text."
       fi
 
       structured_available=0
@@ -3773,12 +3921,14 @@ generate_commit_message() {
 
     system_prompt=$(build_system_prompt_text)
     ai_progress_status_start "AI commit message (plain text)"
-    if ! content=$(ollama_chat "$system_prompt" "$user_prompt" ""); then
+    if content=$(ai_chat "$system_prompt" "$user_prompt" ""); then
       blocking_status_stop
-      step_info "AI response unavailable: the Ollama request failed or returned invalid or empty content."
+    else
+      check_ai_request_status "$?"
+      blocking_status_stop
+      step_info "AI response unavailable: the ${PROVIDER_LABEL} request failed or returned invalid or empty content."
       continue
     fi
-    blocking_status_stop
 
     if commit_msg=$(parse_commit_response clean_plain_commit_message "$content"); then
       if quality_issue=$(commit_message_quality_issue "$commit_msg"); then
@@ -3800,7 +3950,7 @@ generate_commit_message() {
   done
 
   if [[ -z "${commit_msg:-}" ]]; then
-    die "Failed to generate a valid commit message after ${attempts} attempts. No commit or push was performed; staged changes are preserved. Check Ollama and retry."
+    die "Failed to generate a valid commit message after ${attempts} attempts. No commit or push was performed; staged changes are preserved. Check ${PROVIDER_LABEL} and retry."
   fi
 
   if [[ "$TRANSLATE_INDONESIAN" -eq 1 ]]; then
@@ -3916,21 +4066,18 @@ release_lock() {
 }
 
 main() {
-  TOKEN_LOG_FILE=$(mktemp)
-  export TOKEN_LOG_FILE
-
   parse_args "$@"
   timer_start
 
   check_git_repo
-  preselect_ollama_model_for_banner
+  select_provider_model
   show_banner
 
   acquire_lock
   trap 'live_status_stop; spinner_stop; restore_cursor; cleanup_dry_run; release_lock; rm -f "${TOKEN_LOG_FILE:-}" "${commit_msg_file:-}"' EXIT
+  TOKEN_LOG_FILE=$(mktemp)
+  export TOKEN_LOG_FILE
   setup_dry_run
-  resolve_runtime_parallelism
-  debug_runtime_configuration
 
   # Calculate total steps from the configuration.
   # Base: dependencies (1) + stage (2) + analyze/generate (3) + commit (4) + push (5)
@@ -3938,6 +4085,13 @@ main() {
   [[ "$DO_PUSH" -eq 0 ]] && TOTAL_STEPS=$((TOTAL_STEPS - 1))
 
   check_deps
+  step_info "Model from ${MODEL_SOURCE}: ${ACTIVE_MODEL} (${PROVIDER_LABEL})"
+  case "$MODEL_PROVIDER" in
+    ollama) check_ollama ;;
+    openai) check_openai ;;
+  esac
+  resolve_runtime_parallelism
+  debug_runtime_configuration
   stage_changes
 
   show_step "Analyzing changes and creating commit message"

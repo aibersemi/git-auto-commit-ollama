@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md#documentation)
 
-`git-ai` is a local Bash CLI executed within a Git working tree. It uses Git for the index, refs, hooks, and remotes, Gitleaks for the commit guard, and a configured Ollama server for message generation. The CLI runs with the caller's filesystem access and Git credentials.
+`git-ai` is a local Bash CLI executed within a Git working tree. It uses Git for the index, refs, hooks, and remotes, Gitleaks for the commit guard, and the selected model provider for message generation. The CLI runs with the caller's filesystem access and Git credentials.
 
 ## Runtime Flow
 
@@ -12,7 +12,7 @@ flowchart TD
     B -->|Help, version, or status| C[Print result and exit]
     B -->|Generate a commit message| D[Check working tree and acquire Git-directory lock]
     D --> E[Prepare temporary index and object database for dry-run]
-    E --> F[Check dependencies, endpoint, and model readiness]
+    E --> F[Check dependencies and provider requirements]
     F --> G[Stage or reuse selected index]
     G --> H[Apply Gitleaks commit policy]
     H --> I[Check safe mode and collect Git context]
@@ -27,13 +27,14 @@ flowchart TD
     N --> O[Push if enabled]
 ```
 
-Help and version work outside a Git repository. Status requires a working tree. These commands exit during argument parsing, before the regular dependency checks, repository lock, and Ollama requests. Full runs use `flock` with a lock file under the current Git directory. Linked worktrees have their own Git directories. The main exit handler removes the dry-run workspace and releases the lock after acquisition.
+Help and version work outside a Git repository. Status requires a working tree. These commands exit during argument parsing before dependency checks, the repository lock, and provider requests. Full runs use `flock` with a lock file under the current Git directory. Linked worktrees have their own Git directories. The main exit handler removes the dry-run workspace and releases the lock after acquisition.
 
 ## Integration Boundaries
 
 - **Git.** Context and staged-change policy read the selected index. Ordinary staging, committing, and pushing run sequentially. Independent context reads can run concurrently after the policy decision. See [CLI Usage](usage.md) for the operation boundaries.
 - **Gitleaks.** An external process scans staged additions and produces a private JSON report. The CLI validates its result before collecting AI context. See [Gitleaks Commit Guard](../.github/SECURITY.md#gitleaks-commit-guard) for report handling and failure behavior.
 - **Ollama.** The CLI is an HTTP client for `/api/tags`, `/api/ps`, and `/api/chat`. Requests run against the [active endpoint](configuration.md#ollama-host-resolution), with readiness checked before staging and analysis, generation, and optional translation performed afterward. See [Commit Message Generation](commit-generation.md#ollama-request-contract) for request and response handling.
+- **OpenAI.** The CLI validates credential format before staging. The first authenticated request runs after staging and the applicable secret checks. The [Responses API adapter](commit-generation.md#openai-request-contract) supplies model text and usage to the same generation pipeline as Ollama.
 - **GitHub Actions.** Repository CI and release publication run separately from the CLI. See [Repository Automation](automation.md) for triggers, permissions, and release validation.
 
 There are no application routes, application accounts, or database. References to APIs, permissions, schemas, and databases in the generation logic help classify changes in the repository being analyzed.
@@ -42,7 +43,7 @@ There are no application routes, application accounts, or database. References t
 
 | Path | Responsibility |
 | --- | --- |
-| [`git-ai.sh`](../git-ai.sh) | CLI entry point, configuration loading, Git operations, safety checks, Ollama requests, and terminal output. |
+| [`git-ai.sh`](../git-ai.sh) | CLI entry point, configuration loading, Git operations, safety checks, provider requests, and terminal output. |
 | [`git-ai.conf`](../git-ai.conf) | Runtime defaults sourced as Bash code. |
 | [`Makefile`](../Makefile) | Help and symlink installation or removal. |
 | [`tests/`](../tests/) | Regression coverage for staged references, secret handling, and the installed scanner. |

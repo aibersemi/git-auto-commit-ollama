@@ -2,7 +2,7 @@
 
 [Documentation index](../README.md#documentation)
 
-`git-auto-commit-ollama` is a Bash CLI that reads Git diffs, generates commit messages through a configured Ollama endpoint, and can run `git commit` and `git push`. Because the tool interacts with Git state, staged changes, secret scanning, and network endpoints, security reports are prioritized according to their impact on repository confidentiality, integrity, and user control.
+`git-auto-commit-ollama` is a Bash CLI that reads Git diffs, generates commit messages through Ollama or OpenAI, and can run `git commit` and `git push`. Because the tool interacts with Git state, staged changes, secret scanning, and network endpoints, security reports are prioritized according to their impact on repository confidentiality, integrity, and user control.
 
 ## Table of Contents
 
@@ -14,7 +14,7 @@
 - [Out of Scope](#out-of-scope)
 - [Disclosure Process](#disclosure-process)
 - [Security Controls](#security-controls)
-  - [Data Sent to Ollama](#data-sent-to-ollama)
+  - [Data Sent to Model Providers](#data-sent-to-model-providers)
   - [Gitleaks Commit Guard](#gitleaks-commit-guard)
     - [Scanner Configuration](#scanner-configuration)
   - [Safe Mode](#safe-mode)
@@ -37,7 +37,7 @@ Update this table if official release tags or maintenance branches are added.
 
 ## Safe Usage
 
-Use a local or trusted network Ollama endpoint and review both configured hosts. Secret detection is best effort. Keep credentials out of staged changes, use repository ignore rules for local secrets, and review the index before using `--no-stage`. [Host resolution](../docs/configuration.md#ollama-host-resolution) · [Staging and commit review](../docs/usage.md#staging-and-commit-review)
+Use a local or trusted network Ollama endpoint and review both configured hosts. Select OpenAI only for repositories whose eligible staged context you can send to OpenAI. Secret detection is best effort. Keep credentials out of staged changes, use repository ignore rules for local secrets, and review the index before using `--no-stage`. [Provider settings](../docs/configuration.md#model-provider) · [Staging and commit review](../docs/usage.md#staging-and-commit-review)
 
 ## Reporting a Vulnerability
 
@@ -79,7 +79,7 @@ Use the [isolated runtime smoke test](../docs/verification.md#isolated-runtime-s
 
 The following reports are in scope:
 
-- Detailed diffs or sensitive data are sent to Ollama when safe mode should be active.
+- Detailed diffs or sensitive data are sent to a model provider when safe mode should be active.
 - The Gitleaks integration fails to block a reported token, private key, password, or credential in staged additions.
 - Options such as `--force`, `--force-diff`, or `--allow-secret-commit` become active without an explicit user action.
 - Command injection, argument injection, or unexpected shell evaluation is triggered by a file name, diff, branch, remote, configuration value at use time, or model output.
@@ -87,6 +87,7 @@ The following reports are in scope:
 - A race condition or lock bypass allows concurrent `git-ai` processes to corrupt Git state in the same repository.
 - Temporary file, lock file, or cleanup handling can damage files outside the intended area.
 - Ollama fallback-host resolution or service-environment reading sends data to an endpoint that was not configured.
+- OpenAI credential loading evaluates shell code or transmits credentials to an unintended endpoint.
 - Debug logs, errors, or summaries expose secrets from staged changes.
 - Configuration validation regressions silently change security behavior.
 
@@ -131,9 +132,11 @@ Do not disclose exploit details before a fix is available or before agreeing on 
 
 ## Security Controls
 
-### Data Sent to Ollama
+### Data Sent to Model Providers
 
-Ollama preflight checks endpoint availability and model readiness before staging or scanning and sends no repository diff. Analysis and final generation can send file names, statuses, Git statistics and summaries, eligible complete diffs, excerpts, per-file summaries, and rejected message candidates during corrections. A preview uses the same network integration as a regular run. [Host resolution](../docs/configuration.md#ollama-host-resolution)
+Ollama preflight checks endpoint availability and model readiness before staging or scanning and sends no repository diff. Analysis and final generation can send file names, statuses, Git statistics and summaries, eligible complete diffs, excerpts, per-file summaries, and rejected message candidates during corrections. A preview uses the same provider as a regular run. With `MODEL_PROVIDER="openai"`, eligible context goes to OpenAI over HTTPS and requests set `store: false`. [Provider settings](../docs/configuration.md#model-provider)
+
+The OpenAI credential comes from the process environment or a literal assignment in the configuration directory's `.env` file. The CLI supplies the credential as an authorization header through a private descriptor and suppresses raw OpenAI HTTP error bodies. [OpenAI credential settings](../docs/configuration.md#openai-settings)
 
 With `--id` or `-id`, a separate chat request to the active endpoint sends the validated subject summary and bullet text as untrusted translation input. That text can contain details carried over from generation. The translation request includes no separate diffs, Git metadata, or per-file analyses. [Indonesian translation](../docs/commit-generation.md#indonesian-translation)
 
@@ -162,7 +165,7 @@ Scanner exclusions are independent of the built-in matcher. Default Gitleaks rul
 
 Gitleaks finding paths and matches from the built-in diff matcher activate safe mode. Safe mode removes detailed diffs and diff-derived terms from the final prompt. Metadata can still be sent, and per-file requests can send complete or sampled diffs from files that pass screening. Flagged files are excluded from this analysis. The matcher alone never blocks a commit.
 
-The CLI checks the whole candidate diff before ranking, truncating, or sampling it, including removed lines, displayed unchanged diff context, and hunk labels. For Markdown, the local scan expands context to recover enclosing fences, tracking old and new versions separately. This expanded scan does not change the context budget sent to Ollama. Generated, binary, and oversized exclusions apply independently of sensitive-pattern checks.
+The CLI checks the whole candidate diff before ranking, truncating, or sampling it, including removed lines, displayed unchanged diff context, and hunk labels. For Markdown, the local scan expands context to recover enclosing fences, tracking old and new versions separately. This expanded scan does not change the context budget sent to the provider. Generated, binary, and oversized exclusions apply independently of sensitive-pattern checks.
 
 #### Built-In Matcher Scope
 
@@ -187,7 +190,7 @@ Modes that run Gitleaks require a usable result, including when `--allow-secret-
 
 ### Debug Output
 
-`--debug` can display repository paths, Git metadata, configuration, model requests and responses, validation reasons, and the full staged diff. Safe mode omits the raw staged diff from debug output, while requests, responses, and metadata can still contain private details. When `--force-diff` or `--force` disables that protection, debug can also print sensitive diffs. Keep traces private and sanitize them before sharing. Scanner output follows the separate [report-handling rules](#gitleaks-commit-guard).
+`--debug` can display repository paths, Git metadata, configuration, validation reasons, and the full staged diff. Ollama diagnostics can include request and response bodies. OpenAI HTTP diagnostics report request limits, response size, and status and omit authorization headers and raw error bodies. Safe mode omits the raw staged diff from debug output, while requests, responses, and metadata can still contain private details. When `--force-diff` or `--force` disables that protection, debug can also print sensitive diffs. Keep traces private and sanitize them before sharing. Scanner output follows the separate [report-handling rules](#gitleaks-commit-guard).
 
 ## Security Design Notes
 
