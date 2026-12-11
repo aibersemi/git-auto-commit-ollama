@@ -41,12 +41,14 @@ Per-file analysis requests JSON Schema output with the exact file name and a one
 | --- | --- | --- |
 | `GET /api/tags` | Select a reachable endpoint and match the requested model against listed names. | 10 seconds |
 | `GET /api/ps` | Check whether the selected model is loaded. A failed check proceeds to warm-up. | 10 seconds |
-| `POST /api/chat` with empty `messages` | Check readiness of a loaded model or warm up an unloaded model. Requires `done: true` and a string `model`. | 300 seconds |
+| `POST /api/chat` with empty `messages` | Check readiness of a loaded model or warm up an unloaded model. Requires `done: true` and a nonempty string `model`. | None set by `git-ai` |
 | `POST /api/chat` for per-file analysis | Summarize one selected file. | 25 seconds |
 | `POST /api/chat` for final generation | Generate or correct the commit message. | 120 seconds |
 | `POST /api/chat` for Indonesian translation | Translate the validated subject summary and bullet text when `--id` or `-id` is set. | 120 seconds |
 
-Each request uses a five-second connection timeout. Analysis, generation, and translation send non-streaming chat requests with the model, system and user messages, sampling options, and thinking control. Structured requests also send a JSON Schema in `format`. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
+Each request uses a five-second connection timeout. Readiness sends only the selected `model`, an empty `messages` array, and `stream: false`. Ollama applies its server and model settings, including its context length and keep-alive, and reports when loading completes. A missing model is pulled on the [active endpoint](configuration.md#ollama-host-resolution) before the readiness request when automatic pulling is enabled and the local `ollama` executable is available.
+
+Analysis, generation, and translation send non-streaming chat requests with the model, system and user messages, sampling options, and thinking control. Structured requests also send a JSON Schema in `format`. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
 
 ## OpenAI Request Contract
 

@@ -56,7 +56,7 @@ With push enabled, a branch with an upstream runs plain `git push`, which follow
 | `--file-analysis-parallelism N\|auto` | Set a positive worker limit or use [capacity detection](configuration.md#worker-capacity). |
 | `--non-ai-parallelism N\|auto` | Set a positive local worker limit or derive it from the logical CPU count. |
 | `--no-structured` | Use plain text for final commit-message generation. Per-file analysis still uses JSON Schema. |
-| `--no-pull` | Stop when the selected Ollama model is missing. This flag controls Ollama's automatic model pull. |
+| `--no-pull` | Require the selected Ollama model to be installed on the active server. Ollama loads it if needed. |
 | `--no-banner` | Hide the startup banner. |
 | `--no-verify` | Pass `--no-verify` to `git commit`. |
 

@@ -1167,6 +1167,8 @@ output_file=''
 http_output=0
 url=''
 auth_config=''
+connect_timeout=''
+max_time=''
 if [[ -n "${TEST_OPENAI_KEY:-}" ]]; then
   [[ "$*" != *"$TEST_OPENAI_KEY"* && -z "${OPENAI_API_KEY:-}" && -z "${OPENAI_API_TOKEN:-}" ]] || exit 96
 fi
@@ -1179,7 +1181,11 @@ while [[ $# -gt 0 ]]; do
     --write-out) shift 2 ;;
     -w) http_output=1; shift 2 ;;
     --config) auth_config=$(<"$2"); shift 2 ;;
-    --connect-timeout|--max-time|-H) shift 2 ;;
+    --connect-timeout) connect_timeout="$2"; shift 2 ;;
+    --max-time|-m) max_time="$2"; shift 2 ;;
+    --max-time=*) max_time="${1#*=}"; shift ;;
+    -m?*) max_time="${1#-m}"; shift ;;
+    -H) shift 2 ;;
     http://*|https://*) url="$1"; shift ;;
     *) shift ;;
   esac
@@ -1221,14 +1227,44 @@ if [[ -n "${TEST_OPENAI_KEY:-}" ]]; then
   printf '200'
   exit 0
 fi
+model="${TEST_OLLAMA_MODEL:-test-model}"
+state_dir="${TEST_OLLAMA_STATE_DIR:-}"
+record_ollama_request() {
+  if [[ -n "$state_dir" ]]; then
+    printf '%s %s\n' "$1" "$url" >> "$state_dir/events"
+  fi
+}
 case "$url" in
-  http://localhost:11434/api/tags)
-    [[ "${TEST_PRIMARY_UNAVAILABLE:-0}" -eq 0 ]] || exit 7
-    body='{"models":[{"name":"test-model"}]}' ;;
-  */api/tags|*/api/ps) body='{"models":[{"name":"test-model"}]}' ;;
+  */api/tags)
+    record_ollama_request tags
+    if [[ "$url" == 'http://localhost:11434/api/tags' && "${TEST_PRIMARY_UNAVAILABLE:-0}" -eq 1 ]]; then
+      exit 7
+    fi
+    if [[ "${TEST_OLLAMA_MISSING:-0}" -eq 1 && ! -f "$state_dir/pulled" ]]; then
+      body='{"models":[]}'
+    else
+      body=$(jq -nc --arg model "$model" '{models:[{name:$model}]}')
+    fi ;;
+  */api/ps)
+    record_ollama_request running
+    if [[ "${TEST_OLLAMA_COLD:-0}" -eq 1 ]]; then
+      body='{"models":[]}'
+    else
+      body=$(jq -nc --arg model "$model" '{models:[{name:$model}]}')
+    fi ;;
   */api/chat)
     request_file=$(mktemp "$TEST_REQUEST_DIR/request.XXXXXX")
     printf '%s\n' "$payload" > "$request_file"
+    if [[ -n "$state_dir" ]]; then
+      if jq -e '.messages == []' >/dev/null <<<"$payload"; then
+        record_ollama_request readiness
+        [[ "$connect_timeout" == 5 && -z "$max_time" ]] || exit 96
+        jq -e --arg model "$model" '. == {model:$model, messages:[], stream:false}' >/dev/null <<<"$payload" || exit 96
+        model="${TEST_OLLAMA_READY_MODEL-$model}"
+      else
+        record_ollama_request generation
+      fi
+    fi
     if jq -e '.format.properties.files' >/dev/null <<<"$payload"; then
       content=$(jq -r '.messages[1].content' <<<"$payload" | awk 'previous == "[FILE]" {print} {previous = $0}' |
         jq -Rsc '{files: (split("\n") | map(select(length > 0)) | map({file: ., analysis: "Explain completed timeout handling."}))}')
@@ -1316,13 +1352,21 @@ case "$url" in
     else
       content='Ready.'
     fi
-    body=$(jq -nc --arg content "$content" '{model:"test-model",done:true,message:{content:$content}}')
+    body=$(jq -nc --arg model "$model" --arg content "$content" '{model:$model,done:true,message:{content:$content}}')
     ;;
   *) printf 'Unexpected network request\n' >&2; exit 98 ;;
 esac
 if [[ -n "$output_file" ]]; then printf '%s\n' "$body" > "$output_file"; else printf '%s\n' "$body"; fi
 [[ "$http_output" -eq 0 ]] || printf '200'
 MOCK_CURL
+cat > "$test_root/bin/ollama" <<'MOCK_OLLAMA'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" -eq 2 && "$1" == pull && "$2" == "$TEST_OLLAMA_MODEL" ]] || exit 96
+printf '%s %s %s\n' "$1" "$OLLAMA_HOST" "$2" >> "$TEST_OLLAMA_STATE_DIR/events"
+[[ "${TEST_OLLAMA_PULL_FAILURE:-0}" -eq 0 ]] || exit 1
+touch "$TEST_OLLAMA_STATE_DIR/pulled"
+MOCK_OLLAMA
 cat > "$test_root/bin/gitleaks" <<'MOCK_GITLEAKS'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1330,7 +1374,7 @@ set -euo pipefail
 report_file="${!#}"
 printf '[]' > "$report_file"
 MOCK_GITLEAKS
-chmod +x "$test_root/bin/git" "$test_root/bin/curl" "$test_root/bin/gitleaks"
+chmod +x "$test_root/bin/git" "$test_root/bin/curl" "$test_root/bin/gitleaks" "$test_root/bin/ollama"
 
 start_case
 stage_source
@@ -1426,6 +1470,53 @@ assert_file_counters "$test_root/cli.err" 2
 request_sizes=$(jq -sc '[.[] | select(.format.properties.files) | .messages[1].content | split("\n") | map(select(. == "[FILE]")) | length]' "$TEST_REQUEST_DIR"/request.*)
 assert_equal "$request_sizes" '[1,1]' 'Legacy configuration batch size still sends one file per request'
 pass 'Fallback endpoint resolves conservative capacity before analysis'
+
+run_ollama_preflight() {
+  local name="$1" expected_status="$2" expected_events="$3" status=0
+  local state_dir="$test_root/ollama-$name"
+  shift 3
+  mkdir "$state_dir"
+  : > "$state_dir/events"
+  TEST_OLLAMA_MODEL="$ollama_model" TEST_OLLAMA_STATE_DIR="$state_dir" TEST_REQUEST_DIR="$state_dir" \
+    PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-banner --no-stage \
+    --no-file-analysis --model "$ollama_model" "$@" > "$test_root/cli.out" 2> "$test_root/cli.err" || status=$?
+  assert_equal "$status" "$expected_status" "$name Ollama preflight exit status"
+  assert_equal "$(<"$state_dir/events")" "$expected_events" "$name Ollama preflight request order"
+  assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" "$name Ollama preflight preserves the caller index"
+  if [[ "$expected_status" -ne 0 ]]; then
+    assert_absent "$(<"$test_root/cli.err")" 'Staging changes' "$name Ollama preflight stops before staging"
+  fi
+}
+
+ollama_model='gemma4:e4b'
+ollama_primary='http://localhost:11434'
+ollama_fallback='http://ollama.example.invalid:11434'
+primary_tags="tags $ollama_primary/api/tags"
+primary_readiness=$'\n'"running $ollama_primary/api/ps"$'\n'"readiness $ollama_primary/api/chat"
+primary_generation=$'\n'"generation $ollama_primary/api/chat"
+
+run_ollama_preflight warm 0 "$primary_tags$primary_readiness$primary_generation"
+assert_contains "$(<"$test_root/cli.err")" "Checking readiness of model $ollama_model" 'Already loaded model readiness status'
+TEST_OLLAMA_COLD=1 run_ollama_preflight cold 0 "$primary_tags$primary_readiness$primary_generation" --no-pull
+assert_contains "$(<"$test_root/cli.err")" "Loading model $ollama_model" 'Installed model warm-up status'
+pass 'Ollama readiness leaves runner options and load duration to the server for warm and cold models'
+
+primary_pull=$'\n'"pull $ollama_primary $ollama_model"
+TEST_OLLAMA_MISSING=1 TEST_OLLAMA_COLD=1 run_ollama_preflight pull 0 \
+  "$primary_tags$primary_pull$primary_readiness$primary_generation"
+fallback_events=$(printf '%s\n' "$primary_tags" "tags $ollama_fallback/api/tags" "pull $ollama_fallback $ollama_model" \
+  "running $ollama_fallback/api/ps" "readiness $ollama_fallback/api/chat" "generation $ollama_fallback/api/chat")
+TEST_OLLAMA_MISSING=1 TEST_OLLAMA_COLD=1 TEST_PRIMARY_UNAVAILABLE=1 run_ollama_preflight fallback-pull 0 \
+  "$fallback_events"
+pass 'A missing model is pulled once and loaded on the active Ollama endpoint'
+
+TEST_OLLAMA_MISSING=1 run_ollama_preflight blocked-pull 1 "$primary_tags" --no-pull
+assert_contains "$(<"$test_root/cli.err")" '--no-pull is enabled' 'Missing model pull is disabled'
+TEST_OLLAMA_MISSING=1 TEST_OLLAMA_PULL_FAILURE=1 run_ollama_preflight failed-pull 1 "$primary_tags$primary_pull"
+assert_contains "$(<"$test_root/cli.err")" "Failed to pull model '$ollama_model' from $ollama_primary." 'Failed model pull reports active endpoint'
+TEST_OLLAMA_COLD=1 TEST_OLLAMA_READY_MODEL='' run_ollama_preflight invalid-readiness 1 "$primary_tags$primary_readiness"
+assert_contains "$(<"$test_root/cli.err")" "Failed to load and verify model $ollama_model." 'Empty readiness model is rejected'
+pass 'Ollama pull and readiness failures stop before staging'
 
 PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --help > "$test_root/help.out"
 assert_contains "$(cat "$test_root/help.out")" MAX_PROMPT_CHARS 'Help documents the input budget'

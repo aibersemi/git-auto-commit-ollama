@@ -421,10 +421,11 @@ ping_ollama_model() {
   local payload response tmp_err err_txt status
   tmp_err=$(mktemp)
 
+  # Let Ollama choose the runner settings and govern the load timeout.
   payload=$(jq -n --arg model "$ACTIVE_MODEL" '{model: $model, messages: [], stream: false}')
-  dbg "Command: curl -sSf --connect-timeout 5 --max-time 300 -H 'Content-Type: application/json' -d '<payload>' ${OLLAMA_API_URL}"
+  dbg "Command: curl -sSf --connect-timeout 5 -H 'Content-Type: application/json' -d '<payload>' ${OLLAMA_API_URL}"
   dbg_block "Ollama readiness payload" "$payload"
-  if response=$(curl -sSf --connect-timeout 5 --max-time 300 \
+  if response=$(curl -sSf --connect-timeout 5 \
     -H "Content-Type: application/json" \
     -d "$payload" \
     "$OLLAMA_API_URL" 2>"$tmp_err"); then
@@ -440,8 +441,8 @@ ping_ollama_model() {
   [[ -z "$err_txt" ]] || dbg_block "Ollama readiness stderr" "$err_txt"
   [[ "$status" -eq 0 ]] || return "$status"
 
-  if ! jq -e '(.done == true) and (.model | type == "string")' >/dev/null <<<"$response"; then
-    validation_fail "readiness.invalid_response" "Expected done=true and a string model field."
+  if ! jq -e '(.done == true) and (.model | type == "string" and length > 0)' >/dev/null <<<"$response"; then
+    validation_fail "readiness.invalid_response" "Expected done=true and a nonempty model name."
     return 1
   fi
 }
@@ -1111,7 +1112,9 @@ check_ollama() {
     if command -v ollama >/dev/null 2>&1; then
       warn "Pulling selected model: $ACTIVE_MODEL..."
       dbg "Command: OLLAMA_HOST=${OLLAMA_BASE_URL} ollama pull ${ACTIVE_MODEL}"
-      OLLAMA_HOST="$OLLAMA_BASE_URL" ollama pull "$ACTIVE_MODEL"
+      if ! OLLAMA_HOST="$OLLAMA_BASE_URL" ollama pull "$ACTIVE_MODEL"; then
+        die "Failed to pull model '$ACTIVE_MODEL' from ${OLLAMA_BASE_URL}."
+      fi
     else
       die "Model '$ACTIVE_MODEL' is not on the server and the 'ollama' CLI was not found to pull it."
     fi
@@ -3964,10 +3967,7 @@ do_commit() {
   local msg="$1"
   show_step "Commit"
 
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    warn "DRY RUN: no commit, push, or Git state changes."
-    return 0
-  fi
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
 
   # Interactive mode: show the message and ask for confirmation.
   if [[ "$INTERACTIVE" -eq 1 ]]; then
@@ -4071,6 +4071,9 @@ main() {
 
   check_git_repo
   select_provider_model
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    warn "DRY RUN: no commit, push, or Git state changes."
+  fi
   show_banner
 
   acquire_lock

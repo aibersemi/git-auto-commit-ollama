@@ -8,6 +8,7 @@ Use the message from the CLI or underlying command to identify the failing stage
 | --- | --- |
 | `Ollama is unavailable ...` | Check service availability, reachability, and both configured hosts. Fallback is only attempted after a failed tags request. See [Ollama Host Resolution](configuration.md#ollama-host-resolution). |
 | `Selected model ... was not found` | Check the model name and active server. Pull the model on that server, install the local `ollama` executable for automatic pulling, or select an available model with `--model`. |
+| `Failed to pull model ...` | Read the preceding Ollama error for the download failure. Check the model and endpoint named in the final error. The run stops before staging. |
 | `Failed to load and verify model ...` or readiness ping failed | Check Ollama logs, connectivity, and available resources. The model can appear in `/api/tags` while `/api/chat` still fails. See the [request contract](commit-generation.md#ollama-request-contract). |
 | `Set a valid OPENAI_API_KEY ...` or OpenAI HTTP 401 | Check that the key is active and that the environment or the config-adjacent `.env` supplies it. See [OpenAI Settings](configuration.md#openai-settings). |
 | OpenAI HTTP 403 or 404 | Check the project's API permissions and the configured model ID. |

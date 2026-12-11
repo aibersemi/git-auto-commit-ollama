@@ -60,6 +60,8 @@ flowchart TD
   push -->|No| localCommit(["Keep the commit local"])
 ```
 
+Ollama preflight uses `ollama pull` to download the selected model when it is missing from the active server and automatic pulling is enabled. Before staging, Ollama checks readiness and loads the model as needed using its own settings, as with `ollama run gemma4:e4b` for the default model. [Ollama request contract](docs/commit-generation.md#ollama-request-contract)
+
 The default staging command is `git add -A`. Use `--patch` for `git add -p`. `--no-stage` takes precedence and reuses staged changes. In dry-run, the CLI copies the index if it exists and writes new Git objects to a temporary object database. [Staging](docs/usage.md#staging-and-commit-review) · [Dry run](docs/usage.md#dry-run)
 
 Gitleaks findings and the built-in diff matcher can activate safe mode, which limits the final prompt to Git metadata and any summaries from eligible per-file analyses. The full-diff path requires safe mode to be off and the complete prompt to fit the character budget, including the reserve for corrections. Fallback analysis uses one time-limited request per eligible file and samples large diffs. [Security overrides](.github/SECURITY.md#overrides) · [Prompt routing](docs/commit-generation.md#prompt-routing)
@@ -99,7 +101,7 @@ If dependency, test, documentation, generated artifact, or configuration changes
 
 ## Quick Start
 
-Install the [runtime prerequisites](docs/installation.md#prerequisites) and clone this project. For Ollama, make `DEFAULT_OLLAMA_MODEL` available on the [configured server](docs/configuration.md#ollama-host-resolution). For OpenAI, set `MODEL_PROVIDER="openai"` in `git-ai.conf` and provide `OPENAI_API_KEY`. The shipped `DEFAULT_OPENAI_MODEL` is `gpt-6-luna`. [OpenAI setup](docs/installation.md#prepare-openai)
+Install the [runtime prerequisites](docs/installation.md#prerequisites) and clone this project. For the Ollama preview below, install `DEFAULT_OLLAMA_MODEL` on the [configured server](docs/configuration.md#ollama-host-resolution) first. For OpenAI, set `MODEL_PROVIDER="openai"` in `git-ai.conf` and provide `OPENAI_API_KEY`. The shipped `DEFAULT_OPENAI_MODEL` is `gpt-6-luna`. [OpenAI setup](docs/installation.md#prepare-openai)
 
 Change to the Git repository whose changes you want to preview.
 
