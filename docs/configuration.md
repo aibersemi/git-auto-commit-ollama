@@ -26,13 +26,8 @@ Set `MODEL_PROVIDER` to `ollama` or `openai` in `git-ai.conf`. The shipped value
 | --- | --- | --- |
 | `DEFAULT_OLLAMA_HOST` | `http://127.0.0.1:11434` | Primary endpoint. Empty value uses service discovery. |
 | `FALLBACK_OLLAMA_HOST` | See `git-ai.conf` | Secondary endpoint. Set to an empty string to disable fallback. |
-| `OLLAMA_TEMPERATURE` | `0.2` | Non-negative numeric request temperature. |
-| `OLLAMA_THINK` | `false` | Accepts `false`, `true`, `low`, `medium`, or `high`. The first two are sent as JSON booleans. |
-| `OLLAMA_NUM_PREDICT` | `512` | Non-negative output-token setting for generation and translation, capped by `OLLAMA_MAX_NUM_PREDICT`. |
-| `OLLAMA_MAX_NUM_PREDICT` | `2048` | Positive upper bound for output tokens in Ollama requests. |
-| `OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE` | `192` | Positive output-token limit for each file analysis, capped by `OLLAMA_MAX_NUM_PREDICT`. |
 
-When the corresponding new setting is unset or empty, the CLI accepts `DEFAULT_MODEL`, `AI_TEMPERATURE`, `AI_THINK`, `AI_NUM_PREDICT`, `AI_MAX_NUM_PREDICT`, and `FILE_ANALYSIS_NUM_PREDICT_PER_FILE` as Ollama compatibility aliases before applying the built-in fallbacks.
+The CLI accepts `DEFAULT_MODEL` as an alias when `DEFAULT_OLLAMA_MODEL` is unset or empty. Ollama applies the inference settings of the active server and selected model. [Ollama request contract](commit-generation.md#ollama-request-contract)
 
 ## Ollama Host Resolution
 

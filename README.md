@@ -60,7 +60,7 @@ flowchart TD
   push -->|No| localCommit(["Keep the commit local"])
 ```
 
-Ollama preflight uses `ollama pull` to download the selected model when it is missing from the active server and automatic pulling is enabled. Before staging, Ollama checks readiness and loads the model as needed using its own settings, as with `ollama run gemma4:e4b` for the default model. [Ollama request contract](docs/commit-generation.md#ollama-request-contract)
+Ollama preflight uses `ollama pull` to download the selected model when it is missing from the active server and automatic pulling is enabled. Before staging, the CLI checks readiness and loads the model as needed. All Ollama requests use the active server and model defaults for inference. [Ollama request contract](docs/commit-generation.md#ollama-request-contract)
 
 The default staging command is `git add -A`. Use `--patch` for `git add -p`. `--no-stage` takes precedence and reuses staged changes. In dry-run, the CLI copies the index if it exists and writes new Git objects to a temporary object database. [Staging](docs/usage.md#staging-and-commit-review) · [Dry run](docs/usage.md#dry-run)
 

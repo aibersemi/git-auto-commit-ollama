@@ -89,8 +89,8 @@ ollama_chat() {
   if [[ -n "${TEST_ADAPTIVE_REQUEST_DIR:-}" ]]; then
     local adaptive_request
     adaptive_request=$(mktemp "$TEST_ADAPTIVE_REQUEST_DIR/request.XXXXXX")
-    jq -n --arg system "$1" --arg user "$2" --argjson timeout "$4" --argjson output_tokens "$5" \
-      '{system: $system, user: $user, timeout: $timeout, output_tokens: $output_tokens}' > "$adaptive_request"
+    jq -n --arg system "$1" --arg user "$2" --argjson timeout "$4" --argjson argument_count "$#" \
+      '{system: $system, user: $user, timeout: $timeout, argument_count: $argument_count}' > "$adaptive_request"
   fi
   if [[ -n "${TEST_CONCURRENCY_DIR:-}" ]]; then
     exec {concurrency_fd}> "$TEST_CONCURRENCY_DIR/lock"
@@ -1084,9 +1084,9 @@ TEST_ADAPTIVE_REQUEST_DIR="$test_root/adaptive-requests"
 mkdir "$TEST_ADAPTIVE_REQUEST_DIR"
 analyze_files_individually 2> "$test_root/analysis.log"
 jq -se --argjson diff_limit "$FILE_ANALYSIS_MAX_DIFF_CHARS" \
-  --argjson prompt_limit "$MAX_PROMPT_CHARS" --argjson output_tokens "$FILE_ANALYSIS_OUTPUT_TOKENS" '
+  --argjson prompt_limit "$MAX_PROMPT_CHARS" '
   length == 1 and (.[0] |
-    .timeout == 25 and .output_tokens == $output_tokens and
+    .timeout == 25 and .argument_count == 4 and
     ((.system | length) + (.user | length)) <= $prompt_limit and
     (.user | split("\n[DIFF]\n")[1] | split("\n[/DIFF]")[0] |
       length <= $diff_limit and contains("🕌") and (contains("\ufffd") | not)))' \
@@ -1255,20 +1255,27 @@ case "$url" in
   */api/chat)
     request_file=$(mktemp "$TEST_REQUEST_DIR/request.XXXXXX")
     printf '%s\n' "$payload" > "$request_file"
-    if [[ -n "$state_dir" ]]; then
-      if jq -e '.messages == []' >/dev/null <<<"$payload"; then
-        record_ollama_request readiness
-        [[ "$connect_timeout" == 5 && -z "$max_time" ]] || exit 96
-        jq -e --arg model "$model" '. == {model:$model, messages:[], stream:false}' >/dev/null <<<"$payload" || exit 96
-        model="${TEST_OLLAMA_READY_MODEL-$model}"
-      else
-        record_ollama_request generation
-      fi
+    [[ "$connect_timeout" == 5 ]] || exit 96
+    if jq -e '.messages == []' >/dev/null <<<"$payload"; then
+      record_ollama_request readiness
+      [[ -z "$max_time" ]] || exit 96
+      jq -e --arg model "$model" '. == {model:$model, messages:[], stream:false}' >/dev/null <<<"$payload" || exit 96
+      model="${TEST_OLLAMA_READY_MODEL-$model}"
+    else
+      record_ollama_request generation
+      jq -e --arg model "$model" '
+        .model == $model and .stream == false and
+        (.messages | map(.role)) == ["system", "user"] and
+        (keys == ["messages", "model", "stream"] or
+          (keys == ["format", "messages", "model", "stream"] and (.format | type) == "object"))' \
+        >/dev/null <<<"$payload" || exit 96
     fi
     if jq -e '.format.properties.files' >/dev/null <<<"$payload"; then
+      [[ "$max_time" == 25 ]] || exit 96
       content=$(jq -r '.messages[1].content' <<<"$payload" | awk 'previous == "[FILE]" {print} {previous = $0}' |
         jq -Rsc '{files: (split("\n") | map(select(length > 0)) | map({file: ., analysis: "Explain completed timeout handling."}))}')
     elif jq -e '(.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message")' >/dev/null <<<"$payload"; then
+      [[ "$max_time" == 120 ]] || exit 96
       translation_number=$(jq -s '[.[] | select((.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message"))] | length' "$TEST_REQUEST_DIR"/request.*)
       jq -e --argjson expected "$TEST_TRANSLATION_SOURCE" '(.messages[1].content | fromjson) == $expected' >/dev/null <<<"$payload"
       content="$TEST_TRANSLATION_TEXT"
@@ -1281,6 +1288,7 @@ case "$url" in
           content="${summary}.${content#"$summary"}" ;;
       esac
     elif jq -e '.messages | length > 0' >/dev/null <<<"$payload"; then
+      [[ "$max_time" == 120 ]] || exit 96
       user_prompt=$(jq -r '.messages[1].content' <<<"$payload")
       commit_type='fix'
       summary='improve timeout handling'
@@ -1446,13 +1454,14 @@ printf '\nMAX_PROMPT_CHARS="16384"\n' >> "$test_root/git-ai.conf"
 export TEST_REQUEST_DIR="$test_root/requests/legacy"
 mkdir "$TEST_REQUEST_DIR"
 cli_index_before=$(git hash-object "$GIT_INDEX_FILE")
-PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner --no-stage --file-analysis-batch-size 6 --file-analysis-parallelism 1 > "$test_root/cli.out" 2> "$test_root/cli.err"
+OLLAMA_THINK=true OLLAMA_NUM_PREDICT=64 AI_TEMPERATURE=1.5 FILE_ANALYSIS_NUM_PREDICT_PER_FILE=32 \
+  PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner --no-stage --file-analysis-batch-size 6 --file-analysis-parallelism 1 > "$test_root/cli.out" 2> "$test_root/cli.err"
 assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" 'Legacy batch option preserves the caller index'
 assert_file_counters "$test_root/cli.err" 2
 request_sizes=$(jq -sc '[.[] | select(.format.properties.files) | .messages[1].content | split("\n") | map(select(. == "[FILE]")) | length]' "$TEST_REQUEST_DIR"/request.*)
 assert_equal "$request_sizes" '[1,1]' 'Legacy CLI batch size still sends one file per request'
 assert_contains "$(cat "$test_root/cli.err")" 'capacity: 1 (configuration)' 'Numeric CLI worker override retained'
-pass 'Legacy batch option retains single-file requests and numbered non-TTY results'
+pass 'Legacy batch option retains single-file requests, which use Ollama defaults'
 
 cat >> "$test_root/git-ai.conf" <<'CONFIG'
 FALLBACK_OLLAMA_HOST="http://ollama.example.invalid:11434"

@@ -72,16 +72,11 @@ DO_FILE_ANALYSIS=1
 
 USE_STRUCTURED_OUTPUT="${USE_STRUCTURED_OUTPUT:-1}"
 
-# Provider defaults and compatibility aliases for Ollama settings.
+# Provider defaults.
 MODEL_PROVIDER="${MODEL_PROVIDER-ollama}"
 DEFAULT_OLLAMA_MODEL="${DEFAULT_OLLAMA_MODEL:-${DEFAULT_MODEL:-gemma4:e4b}}"
 DEFAULT_OLLAMA_HOST="${DEFAULT_OLLAMA_HOST:-}"
 FALLBACK_OLLAMA_HOST="${FALLBACK_OLLAMA_HOST:-}"
-OLLAMA_TEMPERATURE="${OLLAMA_TEMPERATURE:-${AI_TEMPERATURE:-0.2}}"
-OLLAMA_THINK="${OLLAMA_THINK:-${AI_THINK:-false}}"
-OLLAMA_NUM_PREDICT="${OLLAMA_NUM_PREDICT:-${AI_NUM_PREDICT:-512}}"
-OLLAMA_MAX_NUM_PREDICT="${OLLAMA_MAX_NUM_PREDICT:-${AI_MAX_NUM_PREDICT:-2048}}"
-OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE="${OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE:-${FILE_ANALYSIS_NUM_PREDICT_PER_FILE:-192}}"
 DEFAULT_OPENAI_MODEL="${DEFAULT_OPENAI_MODEL:-gpt-6-luna}"
 OPENAI_REASONING_EFFORT="${OPENAI_REASONING_EFFORT:-none}"
 OPENAI_MAX_OUTPUT_TOKENS="${OPENAI_MAX_OUTPUT_TOKENS:-512}"
@@ -112,7 +107,6 @@ esac
 PROVIDER_LABEL="Ollama"
 ACTIVE_MODEL="$DEFAULT_OLLAMA_MODEL"
 MODEL_SOURCE="DEFAULT_OLLAMA_MODEL"
-FILE_ANALYSIS_OUTPUT_TOKENS="$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE"
 OLLAMA_SERVICE_FILE="/etc/systemd/system/ollama.service"
 OPENAI_API_URL="https://api.openai.com/v1/responses"
 RESOLVED_NON_AI_PARALLELISM=""
@@ -338,7 +332,6 @@ file_analysis_parallelism=${FILE_ANALYSIS_PARALLELISM}
 file_analysis_parallelism_resolved=${RESOLVED_FILE_ANALYSIS_PARALLELISM:-<pending>}
 file_analysis_parallelism_source=${RESOLVED_FILE_ANALYSIS_PARALLELISM_SOURCE}
 file_analysis_max_blob_bytes=${FILE_ANALYSIS_MAX_BLOB_BYTES}
-file_analysis_output_tokens=${FILE_ANALYSIS_OUTPUT_TOKENS}
 non_ai_parallelism=${NON_AI_PARALLELISM}
 non_ai_parallelism_resolved=${RESOLVED_NON_AI_PARALLELISM:-<pending>}
 non_ai_parallelism_source=${RESOLVED_NON_AI_PARALLELISM_SOURCE}
@@ -347,10 +340,11 @@ EOF
   if [[ "$MODEL_PROVIDER" == ollama ]]; then
     config+=$'\n'"endpoint=${OLLAMA_BASE_URL}"
     config+=$'\n'"fallback_ollama_host=${FALLBACK_OLLAMA_HOST:-<empty>}"
-    config+=$'\n'"temperature=${OLLAMA_TEMPERATURE}, think=${OLLAMA_THINK}, num_predict=${OLLAMA_NUM_PREDICT}, max_num_predict=${OLLAMA_MAX_NUM_PREDICT}"
+    config+=$'\n'"inference_settings=server and model defaults"
   else
     config+=$'\n'"endpoint=${OPENAI_API_URL}"
     config+=$'\n'"reasoning_effort=${OPENAI_REASONING_EFFORT}, max_output_tokens=${OPENAI_MAX_OUTPUT_TOKENS}"
+    config+=$'\n'"file_analysis_output_tokens=${OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS}"
   fi
   dbg_block "Runtime configuration" "$config"
 }
@@ -880,14 +874,8 @@ Config variables:
                               Per-file analysis limit (default: 192)
   DEFAULT_OLLAMA_HOST         Primary Ollama host (empty = read service)
   FALLBACK_OLLAMA_HOST        Backup host when the primary host is unavailable
-  OLLAMA_TEMPERATURE          Default ${OLLAMA_TEMPERATURE}
-  OLLAMA_THINK                Default false (options: false|true|low|medium|high)
-  OLLAMA_NUM_PREDICT          Output tokens per request (max: ${OLLAMA_MAX_NUM_PREDICT})
-  OLLAMA_MAX_NUM_PREDICT      Maximum Ollama num_predict value
   FILE_ANALYSIS_LIMIT         Maximum files for per-file analysis, one per directory group
   FILE_ANALYSIS_BATCH_SIZE    Compatibility limit; effective request size is always 1 (default: ${FILE_ANALYSIS_BATCH_SIZE})
-  OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE
-                              Ollama per-file analysis limit (default: ${OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE})
   FILE_ANALYSIS_MAX_BLOB_BYTES
                               Maximum staged blob size for commit references and file analysis (default: ${FILE_ANALYSIS_MAX_BLOB_BYTES})
   FILE_ANALYSIS_PARALLELISM   Parallel file analysis; auto detects local Ollama or uses 1 for OpenAI
@@ -1047,31 +1035,6 @@ check_ollama() {
       && { [[ ! "$OLLAMA_PARALLELISM_HINT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_PARALLELISM_HINT" -lt 1 ]]; }; then
     die "OLLAMA_PARALLELISM_HINT must be empty or a number >= 1."
   fi
-  if [[ ! "$OLLAMA_NUM_PREDICT" =~ ^[0-9]+$ ]]; then
-    die "OLLAMA_NUM_PREDICT must be a number."
-  fi
-  if [[ ! "$OLLAMA_MAX_NUM_PREDICT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_MAX_NUM_PREDICT" -lt 1 ]]; then
-    die "OLLAMA_MAX_NUM_PREDICT must be a number >= 1."
-  fi
-  if [[ "$OLLAMA_NUM_PREDICT" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
-    warn "OLLAMA_NUM_PREDICT exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
-    OLLAMA_NUM_PREDICT="$OLLAMA_MAX_NUM_PREDICT"
-  fi
-  if [[ ! "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -lt 1 ]]; then
-    die "OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE must be a number >= 1."
-  fi
-  if [[ "$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
-    warn "OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
-    OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE="$OLLAMA_MAX_NUM_PREDICT"
-  fi
-  FILE_ANALYSIS_OUTPUT_TOKENS="$OLLAMA_FILE_ANALYSIS_NUM_PREDICT_PER_FILE"
-  if [[ ! "$OLLAMA_TEMPERATURE" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    die "OLLAMA_TEMPERATURE must be a number (for example, 0.2)."
-  fi
-  if [[ ! "$OLLAMA_THINK" =~ ^(false|true|low|medium|high)$ ]]; then
-    die "OLLAMA_THINK must be one of: false, true, low, medium, high."
-  fi
-
   local tags_json primary_url fallback_url
   OLLAMA_BASE_URL=$(resolve_ollama_base_url)
   refresh_ollama_urls
@@ -1153,8 +1116,6 @@ check_openai() {
       die "$setting must be an integer >= 16."
     fi
   done
-  FILE_ANALYSIS_OUTPUT_TOKENS="$OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS"
-
   OPENAI_API_TOKEN="${OPENAI_API_KEY:-}"
   export -n OPENAI_API_KEY OPENAI_API_TOKEN
   if [[ -z "$OPENAI_API_TOKEN" ]]; then
@@ -2493,7 +2454,7 @@ run_file_analysis_batch() {
   prompt=$(build_file_analysis_batch_prompt "$start" "$count")
 
   if ! content=$(ai_chat "$SYSTEM_PROMPT_FILE_ANALYSIS_BATCH" "$prompt" "$schema" \
-    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$FILE_ANALYSIS_OUTPUT_TOKENS"); then
+    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS"); then
     dbg "Analysis batch ${batch_no} failed [analysis.request_failed]; using local summaries."
   elif ! json=$(printf '%s' "$content" | jq -e . 2>/dev/null); then
     dbg "Analysis batch ${batch_no} failed [analysis.invalid_json]; using local summaries."
@@ -3212,79 +3173,34 @@ ollama_request() {
   echo "$body"
 }
 
-cap_num_predict() {
-  local num_predict="$1"
-
-  [[ -z "$num_predict" ]] && { printf '%s' "$num_predict"; return 0; }
-  if [[ "$num_predict" =~ ^[0-9]+$ && "$OLLAMA_MAX_NUM_PREDICT" =~ ^[0-9]+$ && "$num_predict" -gt "$OLLAMA_MAX_NUM_PREDICT" ]]; then
-    dbg "num_predict ${num_predict} exceeds ${OLLAMA_MAX_NUM_PREDICT}; using the maximum."
-    num_predict="$OLLAMA_MAX_NUM_PREDICT"
-  fi
-
-  printf '%s' "$num_predict"
-}
-
 ollama_chat() {
   local system_prompt="$1"
   local user_prompt="$2"
   local format_json_schema="${3:-}"   # empty = non-structured
   local max_time="${4:-120}"          # timeout curl (default 120s)
-  local num_predict_override="${5:-}" # empty = use OLLAMA_NUM_PREDICT
 
   if ! prompt_fits_context "$system_prompt" "$user_prompt"; then
     step_info "Ollama input exceeds MAX_PROMPT_CHARS (${MAX_PROMPT_CHARS}); request not sent."
     return 1
   fi
 
-  local options num_predict
-  num_predict="$OLLAMA_NUM_PREDICT"
-  [[ -n "$num_predict_override" ]] && num_predict="$num_predict_override"
-  num_predict=$(cap_num_predict "$num_predict")
-
-  options=$(jq -n --argjson temperature "$OLLAMA_TEMPERATURE" '{temperature:$temperature}')
-  if [[ -n "$num_predict" ]]; then
-    options=$(jq -c --argjson n "$num_predict" '. + {num_predict:$n}' <<<"$options")
-  fi
-
-  local payload messages
+  local payload
   # Stream large Unicode diffs through jq and curl instead of OS argument lists.
-  messages=$(printf '%s\0%s' "$system_prompt" "$user_prompt" | jq -Rsc '
-    split("\u0000") | [{role: "system", content: .[0]}, {role: "user", content: .[1]}]')
-  if [[ -n "$format_json_schema" ]]; then
-    payload=$(printf '%s' "$messages" | jq -c \
-      --arg model "$ACTIVE_MODEL" \
-      --argjson opts "$options" \
-      --argjson fmt "$format_json_schema" \
-      '{
+  if ! payload=$(printf '%s\0%s' "$system_prompt" "$user_prompt" | jq -Rsc \
+    --arg model "$ACTIVE_MODEL" --argjson schema "${format_json_schema:-null}" '
+      split("\u0000") | {
         model: $model,
         stream: false,
-        options: $opts,
-        format: $fmt,
-        messages: .
-      }')
-  else
-    payload=$(printf '%s' "$messages" | jq -c \
-      --arg model "$ACTIVE_MODEL" \
-      --argjson opts "$options" \
-      '{
-        model: $model,
-        stream: false,
-        options: $opts,
-        messages: .
-      }')
+        messages: [{role: "system", content: .[0]}, {role: "user", content: .[1]}]
+      }
+      | if $schema == null then . else .format = $schema end'); then
+    return 1
   fi
-
-  # Send the think control to Ollama, defaulting to no thinking.
-  payload=$(jq -c \
-    --arg think "$OLLAMA_THINK" \
-    '. + {think: (if $think == "true" then true elif $think == "false" then false else $think end)}' \
-    <<<"$payload")
 
   local request_mode="plain-text"
   [[ -n "$format_json_schema" ]] && request_mode="structured"
   dbg "Ollama request mode: ${request_mode}; timeout: ${max_time}s"
   dbg "Ollama model: ${ACTIVE_MODEL}"
-  dbg "Ollama options: $(jq -c '.options' <<<"$payload" 2>/dev/null || printf '{}')"
   dbg "Payload size: ${#payload} chars"
   dbg_block "Ollama system prompt" "$system_prompt"
   dbg_block "Ollama user prompt" "$user_prompt"
@@ -3414,7 +3330,7 @@ openai_chat() {
 
 ai_chat() {
   case "$MODEL_PROVIDER" in
-    ollama) ollama_chat "$@" ;;
+    ollama) ollama_chat "${@:1:4}" ;;
     openai) openai_chat "$@" ;;
   esac
 }

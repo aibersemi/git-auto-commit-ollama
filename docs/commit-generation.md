@@ -46,9 +46,9 @@ Per-file analysis requests JSON Schema output with the exact file name and a one
 | `POST /api/chat` for final generation | Generate or correct the commit message. | 120 seconds |
 | `POST /api/chat` for Indonesian translation | Translate the validated subject summary and bullet text when `--id` or `-id` is set. | 120 seconds |
 
-Each request uses a five-second connection timeout. Readiness sends only the selected `model`, an empty `messages` array, and `stream: false`. Ollama applies its server and model settings, including its context length and keep-alive, and reports when loading completes. A missing model is pulled on the [active endpoint](configuration.md#ollama-host-resolution) before the readiness request when automatic pulling is enabled and the local `ollama` executable is available.
+Each request uses a five-second connection timeout. Readiness sends the selected `model`, an empty `messages` array, and `stream: false`. Ollama reports when loading completes. A missing model is pulled on the [active endpoint](configuration.md#ollama-host-resolution) before the readiness request when automatic pulling is enabled and the local `ollama` executable is available.
 
-Analysis, generation, and translation send non-streaming chat requests with the model, system and user messages, sampling options, and thinking control. Structured requests also send a JSON Schema in `format`. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
+Analysis, generation, and translation send non-streaming chat requests with the selected model and the task's system and user messages. Structured requests include a JSON Schema in `format`. Ollama determines the context length, keep-alive, thinking mode, sampling parameters, and output-token limit from the active server and model settings. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
 
 ## OpenAI Request Contract
 
@@ -83,7 +83,7 @@ The structured path requests `type`, `summary`, and `bullets` before composing p
 
 With `--id` or `-id`, generation and quality checks run in English, then the CLI sends the validated subject summary and bullet text to the same provider and model. The translation prompt is in English and asks for Indonesian prose while preserving technical terms, commands, names, titles, and identifiers. The plain-text response supplies one translated line per source item in the same order. Before validation, the CLI strips a trailing period from the translated subject summary if present. It restores the original Conventional Commit type and bullet layout and validates the format and length. Recognizable literals such as URLs, paths, and CLI flags must remain exact in each line. Translation may capitalize a name or acronym that already appears as a standalone word in the same source line. The validator compares standalone uppercase acronyms by their base spelling, so `SKUs` can appear as `SKU` in Indonesian. Review the wording for translation accuracy.
 
-Translation can make up to two attempts. If both fail, the invocation exits before commit or push. Prompt and token limits apply as they do for generation. A successful translation becomes the message used for preview, review, and commit.
+Translation can make up to two attempts. If both fail, the invocation exits before commit or push. Prompt limits and provider settings apply as they do for generation. A successful translation becomes the message used for preview, review, and commit.
 
 ## Fallbacks and Retries
 
