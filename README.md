@@ -24,7 +24,7 @@
 - **Flexible staging.** Stage all changes, select hunks interactively, or reuse the existing index. [Staging and commit review](docs/usage.md#staging-and-commit-review)
 - **Context-aware generation.** Use complete eligible diffs when they fit the prompt budget, with ranked excerpts and optional analysis that samples one file per directory group for larger changes. [Prompt routing](docs/commit-generation.md#prompt-routing)
 - **Message validation.** Validate plain-text or structured responses against the commit format and request corrections when a response is rejected. [Fallbacks and retries](docs/commit-generation.md#fallbacks-and-retries)
-- **Indonesian commit messages.** Use `--id` or `-id` to translate the validated message prose while preserving its Conventional Commit type and technical literals. [Indonesian translation](docs/commit-generation.md#indonesian-translation)
+- **Indonesian commit messages.** Use `--id` or `-id` to translate the subject and every body bullet while preserving the Conventional Commit type and technical literals. The CLI retries if a line copies the English prose. [Indonesian translation](docs/commit-generation.md#indonesian-translation)
 - **Secret protection.** Gitleaks can block commits with potential secrets, while safe mode limits the diff context sent to the active provider. [Security controls](.github/SECURITY.md#security-controls)
 - **Isolated previews.** Use a temporary index and object database to preview a message while preserving the original index, refs, and stored Git objects. [Dry run](docs/usage.md#dry-run)
 - **Commit and push controls.** Review or edit the message before committing and use `--no-push` to keep the commit local. [CLI options](docs/usage.md#options)

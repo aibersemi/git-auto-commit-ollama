@@ -1281,6 +1281,14 @@ case "$url" in
       content="$TEST_TRANSLATION_TEXT"
       case "$TEST_TRANSLATION_MODE/$translation_number" in
         changed-literal/1) content="${content//"retry?v=2"/"retry?v=3"}" ;;
+        untranslated-bullet/1)
+          source_bullet=$(jq -er '.[2] | sub("APIs"; "API")' <<<"$TEST_TRANSLATION_SOURCE")
+          content="${content%$'\n'*}"$'\n'"$source_bullet" ;;
+        untranslated-bullet/2)
+          jq -e '.messages[0].content | contains("[translation.untranslated_line] Line 3")' >/dev/null <<<"$payload" ;;
+        untranslated-subject/*)
+          source_summary=$(jq -er '.[0]' <<<"$TEST_TRANSLATION_SOURCE")
+          content="${source_summary/preserve/PRESERVE}" ;;
         request-failed/1) exit 7 ;;
         invalid-format/*) content="${content%%$'\n'*}" ;;
         trailing-period/*)
@@ -1709,6 +1717,8 @@ for specification in \
   '-id multi valid 0 1 1' \
   '--id multi trailing-period 0 0 1' \
   '--id multi changed-literal 0 0 2' \
+  '-id multi untranslated-bullet 0 0 2' \
+  '-id single untranslated-subject 1 0 2' \
   '--id multi request-failed 0 0 2' \
   '--id multi invalid-format 0 0 2'; do
   read -r flag fixture mode structured reject_source expected_requests <<< "$specification"
@@ -1738,9 +1748,8 @@ for specification in \
     PATH="$test_root/fast-bin:$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner --no-stage --no-file-analysis \
     "${options[@]}" > "$test_root/cli.out" 2> "$test_root/cli.err" || cli_status=$?
 
-  if [[ "$mode" == invalid-format ]]; then
+  if [[ "$mode" == invalid-format || "$mode" == untranslated-subject ]]; then
     assert_equal "$cli_status" 1 'Translation exhaustion fails'
-    assert_contains "$(cat "$test_root/cli.err")" '[translation.line_count]' 'Invalid translation format is reported'
     assert_contains "$(cat "$test_root/cli.err")" 'Failed to translate the commit message into Indonesian after 2 attempts' 'Translation error is visible'
     assert_absent "$(cat "$test_root/cli.out")" 'Commit message "' 'Failed translation never publishes a preview'
   else
@@ -1752,9 +1761,16 @@ for specification in \
     fi
     assert_contains "$(cat "$test_root/cli.out")" "Commit message \"$expected_message\"" 'Preview preserves the prefix and ordered message fields'
   fi
-  if [[ "$mode" == changed-literal ]]; then
-    assert_contains "$(cat "$test_root/cli.err")" '[translation.changed_literal]' 'A changed URL query triggers a translation retry'
-  fi
+  case "$mode" in
+    invalid-format)
+      assert_contains "$(cat "$test_root/cli.err")" '[translation.line_count]' 'Invalid translation format is reported' ;;
+    changed-literal)
+      assert_contains "$(cat "$test_root/cli.err")" '[translation.changed_literal]' 'A changed URL query triggers a translation retry' ;;
+    untranslated-bullet)
+      assert_contains "$(cat "$test_root/cli.err")" '[translation.untranslated_line] Line 3' 'A copied English bullet triggers a translation retry' ;;
+    untranslated-subject)
+      assert_contains "$(cat "$test_root/cli.err")" '[translation.untranslated_line] Line 1' 'Capitalizing the English subject does not translate it' ;;
+  esac
   if [[ "$reject_source" -eq 1 ]]; then
     assert_contains "$(cat "$test_root/cli.err")" 'AI response rejected:' 'The initial English source was rejected'
   fi
