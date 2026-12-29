@@ -1086,7 +1086,7 @@ analyze_files_individually 2> "$test_root/analysis.log"
 jq -se --argjson diff_limit "$FILE_ANALYSIS_MAX_DIFF_CHARS" \
   --argjson prompt_limit "$MAX_PROMPT_CHARS" '
   length == 1 and (.[0] |
-    .timeout == 25 and .argument_count == 4 and
+    .timeout == 60 and .argument_count == 4 and
     ((.system | length) + (.user | length)) <= $prompt_limit and
     (.user | split("\n[DIFF]\n")[1] | split("\n[/DIFF]")[0] |
       length <= $diff_limit and contains("🕌") and (contains("\ufffd") | not)))' \

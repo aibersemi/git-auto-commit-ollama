@@ -42,7 +42,7 @@ Per-file analysis requests JSON Schema output with the exact file name and a one
 | `GET /api/tags` | Select a reachable endpoint and match the requested model against listed names. | 10 seconds |
 | `GET /api/ps` | Check whether the selected model is loaded. A failed check proceeds to warm-up. | 10 seconds |
 | `POST /api/chat` with empty `messages` | Check readiness of a loaded model or warm up an unloaded model. Requires `done: true` and a nonempty string `model`. | None set by `git-ai` |
-| `POST /api/chat` for per-file analysis | Summarize one selected file. | 25 seconds |
+| `POST /api/chat` for per-file analysis | Summarize one selected file. | 60 seconds |
 | `POST /api/chat` for final generation | Generate or correct the commit message. | 120 seconds |
 | `POST /api/chat` for Indonesian translation | Translate the validated subject summary and bullet text when `--id` or `-id` is set. | 120 seconds |
 
@@ -52,7 +52,7 @@ Analysis, generation, and translation send non-streaming chat requests with the 
 
 ## OpenAI Request Contract
 
-Analysis, generation, and translation use non-streaming `POST /v1/responses` requests with the selected model, system and user input, an output-token limit, and `store: false`. Structured requests send a JSON Schema in `text.format`. Per-file requests have a 25-second timeout. Generation and translation requests have a 120-second timeout. Each request uses a five-second connection timeout. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+Analysis, generation, and translation use non-streaming `POST /v1/responses` requests with the selected model, system and user input, an output-token limit, and `store: false`. Structured requests send a JSON Schema in `text.format`. Per-file requests have a 60-second timeout. Generation and translation requests have a 120-second timeout. Each request uses a five-second connection timeout. [OpenAI Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 The CLI reads assistant text from completed `output[].content[]` entries and adds the reported `usage.total_tokens` to the run summary. Analysis failures can use local summaries. Credential, access, model, and quota errors stop final generation or translation before commit. Transient errors and unavailable structured responses use the existing retry or plain-text fallback paths. See [OpenAI Settings](configuration.md#openai-settings) and [Troubleshooting](troubleshooting.md).
 
