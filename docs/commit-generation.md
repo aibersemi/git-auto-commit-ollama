@@ -48,7 +48,7 @@ Per-file analysis requests JSON Schema output with the exact file name and a one
 
 Each request uses a five-second connection timeout. Readiness sends the selected `model`, an empty `messages` array, and `stream: false`. Ollama reports when loading completes. A missing model is pulled on the [active endpoint](configuration.md#ollama-host-resolution) before the readiness request when automatic pulling is enabled and the local `ollama` executable is available.
 
-Analysis, generation, and translation send non-streaming chat requests with the selected model and the task's system and user messages. Structured requests include a JSON Schema in `format`. Ollama determines the context length, keep-alive, thinking mode, sampling parameters, and output-token limit from the active server and model settings. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
+Analysis, generation, and translation send non-streaming chat requests with the selected model and the task's system and user messages. Structured requests include a JSON Schema in `format`. Per-file analysis sends the top-level JSON field `"think": false` when [`OLLAMA_FILE_ANALYSIS_THINK`](configuration.md#ollama-settings) is `false`. If the server rejects the request, the affected file uses the local fallback. All other requests use the default thinking behavior of the selected model. Ollama determines the context length, keep-alive, sampling parameters, and output-token limit. The CLI expects a successful HTTP response with JSON containing nonempty `message.content`. It reports token counts from `prompt_eval_count` and `eval_count` when provided.
 
 ## OpenAI Request Contract
 

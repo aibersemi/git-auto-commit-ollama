@@ -6,7 +6,7 @@
 
 The CLI looks for `git-ai.conf` next to the executable path used to invoke it. If that file is absent and `readlink -f` resolves the executable, the CLI looks next to the resolved script. Use `git-ai --help` to see the selected path. The file is sourced as Bash before argument parsing, so use trusted code and keep credentials out of it.
 
-File assignments override inherited values for the same variables. Bash fallbacks apply to unset or empty values where the script defines a fallback. Options such as `--model` and `--no-push` override the effective settings for one invocation. The tables show values shipped in [`git-ai.conf`](../git-ai.conf). In the absence of a config file or inherited values, the script enables structured final output and leaves both host settings empty before host resolution. It uses the same fallback values for the other listed settings.
+File assignments override inherited values for the same variables. Bash fallbacks apply to unset or empty values where the script defines a fallback. Options such as `--model` and `--no-push` override the effective settings for one invocation. The tables show values shipped in [`git-ai.conf`](../git-ai.conf). In the absence of a config file or inherited values, the script enables structured final output and leaves both host settings empty before host resolution. Other settings use their shipped values unless their contracts specify a different fallback.
 
 ## Model Provider
 
@@ -26,8 +26,9 @@ Set `MODEL_PROVIDER` to `ollama` or `openai` in `git-ai.conf`. The shipped value
 | --- | --- | --- |
 | `DEFAULT_OLLAMA_HOST` | `http://127.0.0.1:11434` | Primary endpoint. Empty value uses service discovery. |
 | `FALLBACK_OLLAMA_HOST` | See `git-ai.conf` | Secondary endpoint. Set to an empty string to disable fallback. |
+| `OLLAMA_FILE_ANALYSIS_THINK` | `false` | Use `false` to request no thinking on per-file analysis or `auto` to use the model default. The fallback is `auto`. |
 
-The CLI accepts `DEFAULT_MODEL` as an alias when `DEFAULT_OLLAMA_MODEL` is unset or empty. Ollama applies the inference settings of the active server and selected model. [Ollama request contract](commit-generation.md#ollama-request-contract)
+The CLI accepts `DEFAULT_MODEL` as an alias when `DEFAULT_OLLAMA_MODEL` is unset or empty. Ollama applies the inference settings of the active server and selected model to parameters the CLI leaves unset. [Ollama request contract](commit-generation.md#ollama-request-contract)
 
 ## Ollama Host Resolution
 

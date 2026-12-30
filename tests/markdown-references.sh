@@ -89,8 +89,8 @@ ollama_chat() {
   if [[ -n "${TEST_ADAPTIVE_REQUEST_DIR:-}" ]]; then
     local adaptive_request
     adaptive_request=$(mktemp "$TEST_ADAPTIVE_REQUEST_DIR/request.XXXXXX")
-    jq -n --arg system "$1" --arg user "$2" --argjson timeout "$4" --argjson argument_count "$#" \
-      '{system: $system, user: $user, timeout: $timeout, argument_count: $argument_count}' > "$adaptive_request"
+    jq -n --arg system "$1" --arg user "$2" --argjson timeout "$4" --arg think "$5" \
+      '{system: $system, user: $user, timeout: $timeout, think: $think}' > "$adaptive_request"
   fi
   if [[ -n "${TEST_CONCURRENCY_DIR:-}" ]]; then
     exec {concurrency_fd}> "$TEST_CONCURRENCY_DIR/lock"
@@ -1086,7 +1086,7 @@ analyze_files_individually 2> "$test_root/analysis.log"
 jq -se --argjson diff_limit "$FILE_ANALYSIS_MAX_DIFF_CHARS" \
   --argjson prompt_limit "$MAX_PROMPT_CHARS" '
   length == 1 and (.[0] |
-    .timeout == 60 and .argument_count == 4 and
+    .timeout == 60 and .think == "auto" and
     ((.system | length) + (.user | length)) <= $prompt_limit and
     (.user | split("\n[DIFF]\n")[1] | split("\n[/DIFF]")[0] |
       length <= $diff_limit and contains("🕌") and (contains("\ufffd") | not)))' \
@@ -1264,6 +1264,7 @@ case "$url" in
     else
       record_ollama_request generation
       jq -e --arg model "$model" '
+        (if .format.properties.files and .think == false then del(.think) else . end) |
         .model == $model and .stream == false and
         (.messages | map(.role)) == ["system", "user"] and
         (keys == ["messages", "model", "stream"] or
@@ -1271,7 +1272,12 @@ case "$url" in
         >/dev/null <<<"$payload" || exit 96
     fi
     if jq -e '.format.properties.files' >/dev/null <<<"$payload"; then
-      [[ "$max_time" == 25 ]] || exit 96
+      [[ "$max_time" == 60 ]] || exit 96
+      if [[ "${TEST_OLLAMA_REJECT_FILE_THINK:-0}" -eq 1 ]] && jq -e '.think == false' >/dev/null <<<"$payload"; then
+        printf '%s\n' '{"error":"Unsupported thinking mode"}' > "$output_file"
+        printf '400'
+        exit 0
+      fi
       content=$(jq -r '.messages[1].content' <<<"$payload" | awk 'previous == "[FILE]" {print} {previous = $0}' |
         jq -Rsc '{files: (split("\n") | map(select(length > 0)) | map({file: ., analysis: "Explain completed timeout handling."}))}')
     elif jq -e '(.messages[0].content // "") | startswith("Translate the prose of a validated Git commit message")' >/dev/null <<<"$payload"; then
@@ -1469,7 +1475,34 @@ assert_file_counters "$test_root/cli.err" 2
 request_sizes=$(jq -sc '[.[] | select(.format.properties.files) | .messages[1].content | split("\n") | map(select(. == "[FILE]")) | length]' "$TEST_REQUEST_DIR"/request.*)
 assert_equal "$request_sizes" '[1,1]' 'Legacy CLI batch size still sends one file per request'
 assert_contains "$(cat "$test_root/cli.err")" 'capacity: 1 (configuration)' 'Numeric CLI worker override retained'
+jq -se 'all(.[]; has("think") | not)' "$TEST_REQUEST_DIR"/request.* >/dev/null || fail 'Unset thinking setting uses the Ollama default'
 pass 'Legacy batch option retains single-file requests, which use Ollama defaults'
+
+for think_mode in auto false; do
+  printf '\nOLLAMA_FILE_ANALYSIS_THINK="%s"\n' "$think_mode" >> "$test_root/git-ai.conf"
+  export TEST_REQUEST_DIR="$test_root/requests/file-think-$think_mode"
+  mkdir "$TEST_REQUEST_DIR"
+  PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --dry-run --no-push --no-pull --no-banner --no-stage \
+    > "$test_root/cli.out" 2> "$test_root/cli.err"
+  jq -se --arg mode "$think_mode" '
+    [.[] | select(.format.properties.files)] |
+    length == 2 and all(.[]; if $mode == "false" then .think == false else has("think") | not end)' \
+    "$TEST_REQUEST_DIR"/request.* >/dev/null || fail "Unexpected file analysis thinking payload for $think_mode"
+  assert_contains "$(<"$test_root/cli.out")" 'fix: improve timeout handling' 'File analysis thinking mode produces a preview'
+  assert_absent "$(<"$test_root/cli.err")" 'local fallback' 'File analysis thinking mode returns usable summaries'
+  assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" 'File analysis thinking mode preserves the caller index'
+  pass "Ollama file analysis thinking mode $think_mode sends the expected payload"
+done
+
+export TEST_REQUEST_DIR="$test_root/requests/file-think-rejected"
+mkdir "$TEST_REQUEST_DIR"
+TEST_OLLAMA_REJECT_FILE_THINK=1 PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" \
+  --dry-run --no-push --no-pull --no-banner --no-stage > "$test_root/cli.out" 2> "$test_root/cli.err"
+assert_contains "$(<"$test_root/cli.err")" 'Ollama error (400): Unsupported thinking mode' 'Ollama rejects the thinking option'
+assert_contains "$(<"$test_root/cli.err")" 'with 2 local fallback(s) across 2 failed file(s)' 'Rejected analysis uses local fallback'
+assert_contains "$(<"$test_root/cli.out")" 'fix: improve timeout handling' 'Local analysis fallback produces a preview'
+assert_equal "$(git hash-object "$GIT_INDEX_FILE")" "$cli_index_before" 'Local analysis fallback preserves the caller index'
+pass 'Ollama thinking rejection falls back locally for each affected file'
 
 cat >> "$test_root/git-ai.conf" <<'CONFIG'
 FALLBACK_OLLAMA_HOST="http://ollama.example.invalid:11434"
@@ -1535,10 +1568,16 @@ TEST_OLLAMA_COLD=1 TEST_OLLAMA_READY_MODEL='' run_ollama_preflight invalid-readi
 assert_contains "$(<"$test_root/cli.err")" "Failed to load and verify model $ollama_model." 'Empty readiness model is rejected'
 pass 'Ollama pull and readiness failures stop before staging'
 
+printf '\nOLLAMA_FILE_ANALYSIS_THINK="true"\n' >> "$test_root/git-ai.conf"
+run_ollama_preflight invalid-file-analysis-think 1 ''
+assert_contains "$(<"$test_root/cli.err")" 'OLLAMA_FILE_ANALYSIS_THINK must be auto or false.' 'Thinking setting is validated before contacting Ollama'
+printf '\nOLLAMA_FILE_ANALYSIS_THINK="false"\n' >> "$test_root/git-ai.conf"
+pass 'Invalid Ollama file analysis thinking mode stops before network access'
+
 PATH="$test_root/bin:$PATH" bash "$test_root/git-ai.sh" --help > "$test_root/help.out"
 assert_contains "$(cat "$test_root/help.out")" MAX_PROMPT_CHARS 'Help documents the input budget'
 assert_contains "$(cat "$test_root/help.out")" '-id, --id' 'Help documents both Indonesian translation flags'
-for setting in MODEL_PROVIDER DEFAULT_OLLAMA_MODEL DEFAULT_OPENAI_MODEL OPENAI_API_KEY; do
+for setting in MODEL_PROVIDER DEFAULT_OLLAMA_MODEL DEFAULT_OPENAI_MODEL OPENAI_API_KEY OLLAMA_FILE_ANALYSIS_THINK; do
   assert_contains "$(cat "$test_root/help.out")" "$setting" 'Help documents provider settings'
 done
 for invalid_budget in invalid 16383 65537; do
@@ -1804,6 +1843,7 @@ done
   cat > "$config" <<'CONFIG'
 MODEL_PROVIDER="openai"
 USE_STRUCTURED_OUTPUT="1"
+OLLAMA_FILE_ANALYSIS_THINK="false"
 OLLAMA_NUM_PREDICT="unused-invalid-value"
 OLLAMA_PARALLELISM_HINT="4"
 CONFIG
@@ -1818,7 +1858,7 @@ CONFIG
   cli_stdout="$test_root/openai.out"
   cli_stderr="$test_root/openai.err"
   TEST_OPENAI_KEY="$fixture_key" "$openai_cli" "${options[@]}" --id > "$cli_stdout" 2> "$cli_stderr"
-  jq -se 'length == 3 and all(.[]; .model == "gpt-6-luna" and .store == false and .stream == false and .reasoning.effort == "none") and
+  jq -se 'length == 3 and all(.[]; .model == "gpt-6-luna" and .store == false and .stream == false and .reasoning.effort == "none" and (has("think") | not)) and
     (.[0] | .text.format.schema.properties.files and .max_output_tokens == 192) and
     (.[1] | .text.format.schema.properties.summary and .max_output_tokens == 512) and
     (.[2] | has("text") == false and (.input[1].content | fromjson | length) == 2)' \

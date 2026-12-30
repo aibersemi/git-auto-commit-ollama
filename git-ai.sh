@@ -77,6 +77,7 @@ MODEL_PROVIDER="${MODEL_PROVIDER-ollama}"
 DEFAULT_OLLAMA_MODEL="${DEFAULT_OLLAMA_MODEL:-${DEFAULT_MODEL:-gemma4:e4b}}"
 DEFAULT_OLLAMA_HOST="${DEFAULT_OLLAMA_HOST:-}"
 FALLBACK_OLLAMA_HOST="${FALLBACK_OLLAMA_HOST:-}"
+OLLAMA_FILE_ANALYSIS_THINK="${OLLAMA_FILE_ANALYSIS_THINK:-auto}"
 DEFAULT_OPENAI_MODEL="${DEFAULT_OPENAI_MODEL:-gpt-6-luna}"
 OPENAI_REASONING_EFFORT="${OPENAI_REASONING_EFFORT:-none}"
 OPENAI_MAX_OUTPUT_TOKENS="${OPENAI_MAX_OUTPUT_TOKENS:-512}"
@@ -341,6 +342,7 @@ EOF
     config+=$'\n'"endpoint=${OLLAMA_BASE_URL}"
     config+=$'\n'"fallback_ollama_host=${FALLBACK_OLLAMA_HOST:-<empty>}"
     config+=$'\n'"inference_settings=server and model defaults"
+    config+=$'\n'"file_analysis_think=${OLLAMA_FILE_ANALYSIS_THINK}"
   else
     config+=$'\n'"endpoint=${OPENAI_API_URL}"
     config+=$'\n'"reasoning_effort=${OPENAI_REASONING_EFFORT}, max_output_tokens=${OPENAI_MAX_OUTPUT_TOKENS}"
@@ -874,6 +876,7 @@ Config variables:
                               Per-file analysis limit (default: 192)
   DEFAULT_OLLAMA_HOST         Primary Ollama host (empty = read service)
   FALLBACK_OLLAMA_HOST        Backup host when the primary host is unavailable
+  OLLAMA_FILE_ANALYSIS_THINK   Ollama file analysis thinking (auto = model default, false = request no thinking)
   FILE_ANALYSIS_LIMIT         Maximum files for per-file analysis, one per directory group
   FILE_ANALYSIS_BATCH_SIZE    Compatibility limit; effective request size is always 1 (default: ${FILE_ANALYSIS_BATCH_SIZE})
   FILE_ANALYSIS_MAX_BLOB_BYTES
@@ -1031,6 +1034,9 @@ check_deps() {
 }
 
 check_ollama() {
+  if [[ "$OLLAMA_FILE_ANALYSIS_THINK" != auto && "$OLLAMA_FILE_ANALYSIS_THINK" != false ]]; then
+    die "OLLAMA_FILE_ANALYSIS_THINK must be auto or false."
+  fi
   if [[ -n "$OLLAMA_PARALLELISM_HINT" ]] \
       && { [[ ! "$OLLAMA_PARALLELISM_HINT" =~ ^[0-9]+$ ]] || [[ "$OLLAMA_PARALLELISM_HINT" -lt 1 ]]; }; then
     die "OLLAMA_PARALLELISM_HINT must be empty or a number >= 1."
@@ -2454,7 +2460,7 @@ run_file_analysis_batch() {
   prompt=$(build_file_analysis_batch_prompt "$start" "$count")
 
   if ! content=$(ai_chat "$SYSTEM_PROMPT_FILE_ANALYSIS_BATCH" "$prompt" "$schema" \
-    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS"); then
+    "$FILE_ANALYSIS_TIMEOUT_SECONDS" "$OPENAI_FILE_ANALYSIS_MAX_OUTPUT_TOKENS" "$OLLAMA_FILE_ANALYSIS_THINK"); then
     dbg "Analysis batch ${batch_no} failed [analysis.request_failed]; using local summaries."
   elif ! json=$(printf '%s' "$content" | jq -e . 2>/dev/null); then
     dbg "Analysis batch ${batch_no} failed [analysis.invalid_json]; using local summaries."
@@ -3178,6 +3184,7 @@ ollama_chat() {
   local user_prompt="$2"
   local format_json_schema="${3:-}"   # empty = non-structured
   local max_time="${4:-120}"          # timeout curl (default 120s)
+  local think_mode="${5:-auto}"
 
   if ! prompt_fits_context "$system_prompt" "$user_prompt"; then
     step_info "Ollama input exceeds MAX_PROMPT_CHARS (${MAX_PROMPT_CHARS}); request not sent."
@@ -3187,13 +3194,14 @@ ollama_chat() {
   local payload
   # Stream large Unicode diffs through jq and curl instead of OS argument lists.
   if ! payload=$(printf '%s\0%s' "$system_prompt" "$user_prompt" | jq -Rsc \
-    --arg model "$ACTIVE_MODEL" --argjson schema "${format_json_schema:-null}" '
+    --arg model "$ACTIVE_MODEL" --argjson schema "${format_json_schema:-null}" --arg think "$think_mode" '
       split("\u0000") | {
         model: $model,
         stream: false,
         messages: [{role: "system", content: .[0]}, {role: "user", content: .[1]}]
       }
-      | if $schema == null then . else .format = $schema end'); then
+      | if $schema == null then . else .format = $schema end
+      | if $think == "false" then .think = false else . end'); then
     return 1
   fi
 
@@ -3330,8 +3338,8 @@ openai_chat() {
 
 ai_chat() {
   case "$MODEL_PROVIDER" in
-    ollama) ollama_chat "${@:1:4}" ;;
-    openai) openai_chat "$@" ;;
+    ollama) ollama_chat "$1" "$2" "${3:-}" "${4:-}" "${6:-auto}" ;;
+    openai) openai_chat "${@:1:5}" ;;
   esac
 }
 
