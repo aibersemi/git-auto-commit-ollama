@@ -163,6 +163,24 @@ assert_contains "$TOP_HUNKS" API_ONLY_MARKER 'API runtime evidence retained'
 pass 'Concrete Markdown vocabulary satisfies API theme validation'
 
 start_case
+stage_text src/routes/index.tsx '<a href="mailto:info@example.invalid">info@example.invalid</a>'
+context
+assert_equal "$HAS_FRONTEND_CHANGE" 1 'Page route contributes frontend evidence'
+assert_equal "$HAS_API_CHANGE" 0 'Page route does not contribute API evidence'
+accept_message 'feat: add an email contact link to the homepage footer'
+pass 'Frontend route subjects can describe the user-facing change'
+
+for api_route in src/routes/health.ts src/routes/api/health.tsx; do
+  start_case
+  stage_text "$api_route" 'export const status = () => 200'
+  context
+  assert_equal "$HAS_API_CHANGE" 1 'Backend routes and explicit API paths retain API classification'
+  reject_message 'feat: add an email contact link to the homepage footer' 'API, data model, or database theme'
+  accept_message 'feat: expose a health endpoint'
+done
+pass 'Backend routes and explicit API paths still require API-related subjects'
+
+start_case
 stage_text docs/fixtures/jne-security.md 'Audit legacy JNE fields without exposing values and rotate provider credentials after validating the runtime secret store.'
 stage_text docs/api.md 'Clarify which unavailable routes return HTTP 404 without redirects and how the routing suite verifies POST requests.'
 stage_text docs/runtime.md 'Remove obsolete virtual environment and proxy cache references from the current operational guidance.'

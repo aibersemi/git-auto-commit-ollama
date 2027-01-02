@@ -2071,7 +2071,9 @@ is_frontend_path() {
 
 is_api_path() {
   local path="${1,,}"
-  [[ "$path" =~ (^|/)(api|apis|routes?|endpoints?)(/|\.|$) ]]
+  [[ "$path" =~ (^|/)(apis?|endpoints?)(/|\.|$) ]] && return 0
+  # Generic route paths can contain frontend pages or backend handlers.
+  [[ "$path" =~ (^|/)routes?(/|\.|$) ]] && ! is_frontend_path "$path"
 }
 
 is_database_path() {
